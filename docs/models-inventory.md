@@ -36,13 +36,17 @@
 
 | Файл | Размер | Статус |
 |------|--------|--------|
-| `minimax_h3_fl2va_pruned-Q4_K_M.gguf` | 11 420 663 904 | ✅ скачан, не подключён |
-| `Sakura-MiniMax-H3-TextEncoder-Uncensored-Q4_K_M.gguf` | 15 084 123 104 | ✅ скачан, не подключён |
+| `minimax_h3_fl2va_pruned-Q4_K_M.gguf` | 11 420 663 904 | ✅ подключён symlink'ом в `diffusion_models/` |
+| `Sakura-MiniMax-H3-TextEncoder-Uncensored-Q4_K_M.gguf` | 15 084 123 104 | ✅ подключён symlink'ом в `text_encoders/` |
 
-**Примечание:** лежит вне `app/models/`, поэтому планировщик его не видит — ни одного
-прогона не было. Чтобы завести, нужны symlink в `diffusion_models/` и `text_encoders/`
-и отдельный профиль: графы `minimax-h3-video*` указывают на официальные Comfy-Org веса
-(`fl2va_pruned-Q8_0`, 21 GB), а не на эти. Text encoder — от webmp3/Sakura.
+**Профиль:** `minimax-h3-video-uncensored` (`status: experimental`) — копия графа
+`minimax-h3-video` с заменой transformer'а и энкодера; turbo 8-step LoRA и VAE общие
+с официальным профилем. Смоук пройден (1024×576, 107 кадров), пограничные промпты
+не тестировались.
+
+**Примечание:** Sakura-энкодер используется и в `minimax-h3-image-uncensored` (см.
+секцию 8): для картинок uncensored-DiT не существует, там разцензурен только энкодер.
+Text encoder — от webmp3/Sakura.
 
 ---
 

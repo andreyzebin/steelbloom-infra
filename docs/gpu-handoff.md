@@ -190,4 +190,6 @@ nvidia-smi
 
 Для этого профиля в `models/diffusion_models` и `models/vae` требуются файлы `minimax_h3_image_pruned_w4a8.safetensors` и `minimax_h3_image_vae_fp16.safetensors`. Отдельный запуск `ansible/gpu.yml --tags h3_image_weights` загружает оба файла с проверкой SHA-256. В `models/text_encoders` используется `qwen3vl_32b_minimax_h3-Q4_K_M.gguf` из существующей установки H3 Video, загружаемый через ComfyUI-GGUF. [Ревизия весов ComfyUI](https://huggingface.co/Comfy-Org/MiniMax-H3-Image/tree/bacff39403ac8e4a4cb6e34d5a130455b3da3bf2)
 
+Профили `minimax-h3-image-uncensored` и `minimax-h3-video-uncensored` помечены `status: experimental` в `workflows.json`. У image это официальный DiT с энкодером Sakura (лицензия H3-Image запрещает uncensored-версию генератора, разцензурен только энкодер промпта); у video — веса MobiusDevelopment Q4_K_M и энкодер Sakura, лежащие в `~/comfyui/minimax-uncensored/` и подключённые symlink'ами в `models/`. Оба профиля проверены только смоуком: поведение DiT на пограничных промптах не тестировалось.
+
 Источники: [Ansible systemd_service](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/systemd_service_module.html), [ComfyUI HTTP API](https://docs.comfy.org/development/comfyui-server/comms_routes), [механизм KV-кэша Seppia](https://github.com/sfumato-ai/seppia/blob/main/DESIGN.md).
