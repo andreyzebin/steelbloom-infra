@@ -39,6 +39,9 @@
     qwen_q4_stem: Qwen4-35B-A3B-GSQ-RCO-Q4_K_S
     qwen_q4_models: "{{ gpu_home }}/llm-eval/qwen4/ista/models"
     qwen_q4_cache: "{{ gpu_home }}/.cache/steelbloom/qwen4-gsq-q4-kv"
+    qwen_q4_engine: "{{ gpu_home }}/llm-eval/qwen4/ista/seppia-v0.8.6"
+    qwen_q4_engine_archive: "{{ gpu_home }}/llm-eval/qwen4/ista/seppia-archives/seppia-v0.8.6-linux-x86_64-cu134.tar.gz"
+    qwen_q4_engine_cache: "{{ gpu_home }}/.cache/steelbloom/qwen4-gsq-q4-v086-kv"
   tasks:
     - name: Check existing model and ComfyUI installation
       ansible.builtin.stat:
@@ -94,6 +97,33 @@
         state: link
       tags: [never, qwen_q4_weights]
 
+    - name: Create directories for the Q4 Seppia release
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ qwen_q4_engine_archive | dirname }}"
+        - "{{ qwen_q4_engine }}"
+      tags: [never, qwen_q4_engine]
+
+    - name: Download the Q4 Seppia release
+      ansible.builtin.get_url:
+        url: https://github.com/sfumato-ai/seppia/releases/download/v0.8.6/seppia-linux-x86_64-cu134.tar.gz
+        dest: "{{ qwen_q4_engine_archive }}"
+        checksum: sha256:0d03d413115dd275cb7ec86eaf4182859a7cf311e0adb6e0a884a7c437f9f73a
+        mode: "0600"
+        timeout: 120
+      tags: [never, qwen_q4_engine]
+
+    - name: Install the Q4 Seppia release
+      ansible.builtin.unarchive:
+        src: "{{ qwen_q4_engine_archive }}"
+        dest: "{{ qwen_q4_engine }}"
+        remote_src: true
+        creates: "{{ qwen_q4_engine }}/bin/seppia"
+      tags: [never, qwen_q4_engine]
+
     - name: Create private KV cache and administration directories
       ansible.builtin.file:
         path: "{{ item }}"
@@ -102,7 +132,13 @@
       loop:
         - "{{ gpu_home }}/.cache/steelbloom/qwen4-kv"
         - "{{ qwen_q4_cache }}"
+        - "{{ qwen_q4_engine_cache }}"
         - "{{ gpu_home }}/.local/state/steelbloom/gpu"
+
+    - name: Check whether Q4 has the separate Seppia release
+      ansible.builtin.stat:
+        path: "{{ qwen_q4_engine }}/bin/seppia"
+      register: qwen_q4_engine_status
 
     - name: Register the alternate inference profile when its weights are installed
       ansible.builtin.copy:
@@ -115,7 +151,15 @@
                 {{ (qwen_q4_models + '/' + qwen_q4_stem + '-00001-of-00002.gguf') | to_json }},
                 {{ (qwen_q4_models + '/' + qwen_q4_stem + '-00002-of-00002.gguf') | to_json }}
               ],
-              "kv_disk": {{ qwen_q4_cache | to_json }}
+          {% if qwen_q4_engine_status.stat.exists %}
+              "engine_home": {{ qwen_q4_engine | to_json }},
+              "kv_idle_reclaim_ms": 900000,
+              "kv_disk": {{ qwen_q4_engine_cache | to_json }},
+              "vram_budget": "22gb"
+          {% else %}
+              "kv_disk": {{ qwen_q4_cache | to_json }},
+              "vram_budget": "20gb"
+          {% endif %}
             }
           }
 

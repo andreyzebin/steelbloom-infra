@@ -213,9 +213,20 @@ export default Plugin.define({
       prepend: "session.composer.top",
       render: () => (
         <Show when={status().active_job || status().inference?.activity}>
-          <text fg={context.theme.text.base} wrapMode="none" truncate>{renderStatus(status())}
-            {waitingForAnswer() && !status().inference?.activity ? " · чат ждёт ответа" : ""}
-          </text>
+          <box flexDirection="row" gap={1}>
+            <text fg={context.theme.text.base} flexShrink={1} wrapMode="none" truncate>{renderStatus(status())}
+              {waitingForAnswer() && !status().inference?.activity ? " · чат ждёт ответа" : ""}
+            </text>
+            <Show when={status().active_job?.cancellable && !cancelling() ? status().active_job : undefined} keyed>
+              {(job) => (
+                <text fg="#f87171" flexShrink={0} onMouseUp={(event) => {
+                  if (event.button !== 0) return
+                  event.stopPropagation()
+                  void cancel(job)
+                }}>[Отменить]</text>
+              )}
+            </Show>
+          </box>
         </Show>
       ),
     })

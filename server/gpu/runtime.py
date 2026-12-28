@@ -47,6 +47,12 @@ def select_chat(state, name):
         handle.write(f"STEELBLOOM_MODEL_ID={name}\n")
         for key, path in (("WEIGHTS", profile["weights"][0]), ("KV_DISK", profile["kv_disk"])):
             handle.write(f'STEELBLOOM_{key}="{path}"\n')
+        if "vram_budget" in profile:
+            handle.write(f'STEELBLOOM_VRAM_BUDGET="{profile["vram_budget"]}"\n')
+        if "engine_home" in profile:
+            handle.write(f'STEELBLOOM_ENGINE_HOME="{profile["engine_home"]}"\n')
+        if "kv_idle_reclaim_ms" in profile:
+            handle.write(f'SEPPIA_KV_IDLE_RECLAIM_MS={profile["kv_idle_reclaim_ms"]}\n')
     Path(handle.name).replace(settings)
 
 

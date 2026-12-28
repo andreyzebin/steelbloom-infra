@@ -4,12 +4,13 @@ ConditionPathExists=%h/llm-eval/qwen4/ista/seppia/bin/seppia
 
 [Service]
 WorkingDirectory=%h/llm-eval/qwen4/ista
-Environment=LD_LIBRARY_PATH=%h/llm-eval/qwen4/ista/seppia/lib
 Environment=SEPPIA_PLE_IO=mmap
+Environment=STEELBLOOM_ENGINE_HOME=%h/llm-eval/qwen4/ista/seppia
 Environment=STEELBLOOM_MODEL_ID=qwen4-35b-a3b
 Environment=STEELBLOOM_WEIGHTS=%h/llm-eval/qwen4/ista/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
 Environment=STEELBLOOM_KV_DISK=%h/.cache/steelbloom/qwen4-kv
+Environment=STEELBLOOM_VRAM_BUDGET=22gb
 EnvironmentFile=-%h/.local/state/steelbloom/gpu/chat-profile.env
-ExecStart=%h/llm-eval/qwen4/ista/seppia/bin/seppia serve ${STEELBLOOM_WEIGHTS} --model-id ${STEELBLOOM_MODEL_ID} --host 127.0.0.1 --port 18098 --ctx 1048576 --quant kv=seal2,vision=int8 --vision dynamic --vision-path %h/llm-eval/qwen4/ista/models/mmproj-BF16.gguf --kv-grow on --kv-host-budget 6gb --kv-disk ${STEELBLOOM_KV_DISK} --kv-disk-budget 24gb --admin-host 127.0.0.1 --admin-port 18099 --admin-api-key-file %h/.local/state/steelbloom/gpu/seppia-admin.key --vram-budget 22gb --max-batch 1 --embed-host on --drafter dflash2 --drafter-path %h/llm-eval/qwen4/ista/dflash2 --default-effort off
+ExecStart=/usr/bin/env "LD_LIBRARY_PATH=${STEELBLOOM_ENGINE_HOME}/lib" "${STEELBLOOM_ENGINE_HOME}/bin/seppia" serve ${STEELBLOOM_WEIGHTS} --model-id ${STEELBLOOM_MODEL_ID} --host 127.0.0.1 --port 18098 --ctx 1048576 --quant kv=seal2,vision=int8 --vision dynamic --vision-path %h/llm-eval/qwen4/ista/models/mmproj-BF16.gguf --kv-grow on --kv-host-budget 6gb --kv-disk ${STEELBLOOM_KV_DISK} --kv-disk-budget 24gb --admin-host 127.0.0.1 --admin-port 18099 --admin-api-key-file %h/.local/state/steelbloom/gpu/seppia-admin.key --vram-budget ${STEELBLOOM_VRAM_BUDGET} --max-batch 1 --embed-host on --drafter dflash2 --drafter-path %h/llm-eval/qwen4/ista/dflash2 --default-effort off
 UMask=0077
 TimeoutStopSec=25s
