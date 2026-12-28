@@ -184,6 +184,30 @@
     },
     "backend": "comfyui"
   },
+  "minimax_h3_video_turbo": {
+    "model": "minimax-h3-video-turbo",
+    "graph": "minimax-h3-video-turbo.json",
+    "timeout": 600,
+    "media_type": "video/mp4",
+    "suffix": ".mp4",
+    "output_node": "17",
+    "reference": true,
+    "duration": {
+      "fps": 24,
+      "first_frame": 1,
+      "default": 10,
+      "min": 4,
+      "max": 12
+    },
+    "bindings": {
+      "prompt": [["100", "prompt"]],
+      "seed": [["7", "noise_seed"]],
+      "filename_prefix": [["17", "filename_prefix"]],
+      "reference_image": [["1", "image"]],
+      "frames": [["100", "length"]]
+    },
+    "backend": "comfyui"
+  },
   "minimax_h3_video_fast": {
     "model": "minimax-h3-video-fast",
     "graph": "minimax-h3-video-fast.json",
@@ -231,6 +255,27 @@
           "length"
         ]
       ]
+    },
+    "backend": "comfyui"
+  },
+  "qwen_image": {
+    "model": "qwen-image",
+    "graph": "qwen-image.json",
+    "estimate": {"size_node": "6"},
+    "timeout": 240,
+    "media_type": "image/png",
+    "suffix": ".png",
+    "output_node": "9",
+    "max_reference_images": 16,
+    "reference_inputs": {
+      "node": "5",
+      "input_prefix": "images.image_",
+      "index_offset": 1
+    },
+    "bindings": {
+      "prompt": [["5", "prompt"]],
+      "seed": [["7", "seed"]],
+      "filename_prefix": [["9", "filename_prefix"]]
     },
     "backend": "comfyui"
   }

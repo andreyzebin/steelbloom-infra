@@ -26,6 +26,8 @@
           lookup('ansible.builtin.file', gpu_assets_dir + '/ltx-image-to-video.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-fast.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-turbo.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/qwen-image.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/workflows.json') +
           (gpu_auto_window_models | default(''))
         ) | hash('sha256')
@@ -218,6 +220,8 @@
         - ltx-image-to-video.json
         - minimax-h3-video.json
         - minimax-h3-video-fast.json
+        - minimax-h3-video-turbo.json
+        - qwen-image.json
         - workflows.json
 
     - name: Validate the worker release against a copy of the current database

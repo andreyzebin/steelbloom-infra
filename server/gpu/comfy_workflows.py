@@ -50,10 +50,11 @@ def build(db, job, kind, profile):
             if source["payload"] is None:
                 raise RuntimeError("A queued image reference is unavailable")
             index = source["position"]
+            slot = index + binding.get("index_offset", 0)
             reference_node = f"ref_{index}"
             graph[reference_node] = {"class_type": "LoadImage",
                                      "inputs": {"image": stage_image(source, f"{job_id}.{index}")}}
-            graph[binding["node"]]["inputs"][f"{binding['input_prefix']}{index}"] = [reference_node, 0]
+            graph[binding["node"]]["inputs"][f"{binding['input_prefix']}{slot}"] = [reference_node, 0]
     for field, bindings in profile["bindings"].items():
         for node, name in bindings:
             graph[node]["inputs"][name] = values[field]
