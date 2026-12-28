@@ -22,6 +22,8 @@ GATE_PORT = 18198
 MAX_BODY = 32 * 1024 * 1024
 CHAT_WAIT = 25
 MAX_WINDOW_BODY = 64 * 1024
+MAX_UPSTREAM_ERROR = 64 * 1024
+TEMPLATE_STEP_OVERFLOW = "chat template error: template execution step limit exceeded"
 
 
 def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
@@ -326,6 +328,21 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
                 except (OSError, HTTPException):
                     self.reply(503, "Model API unavailable", retry=retry)
                     return
+                prefix = b""
+                if response.status == 400 and "application/json" in response.getheader("Content-Type", ""):
+                    try:
+                        prefix = response.read(MAX_UPSTREAM_ERROR)
+                    except (OSError, HTTPException):
+                        self.reply(503, "Model API unavailable", retry=retry)
+                        return
+                    try:
+                        error = json.loads(prefix)["error"]["message"]
+                    except (ValueError, KeyError, TypeError, RecursionError):
+                        error = None
+                    if error == TEMPLATE_STEP_OVERFLOW:
+                        self.reply(400, f"The request exceeds the available context size of the chat template: {error}",
+                                   code="context_length_exceeded", retry=False)
+                        return
                 self.send_response(response.status)
                 self.send_header("X-Steelbloom-Scheduler", "/api/v1/status")
                 if not retry and response.status >= 400:
@@ -335,6 +352,8 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
                         self.send_header(name, response.getheader(name))
                 self.end_headers()
                 try:
+                    if prefix:
+                        self.wfile.write(prefix)
                     while chunk := response.read1(64 * 1024):
                         self.wfile.write(chunk)
                         self.wfile.flush()

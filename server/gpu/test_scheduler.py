@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 import base64
 from contextlib import closing
 from http.client import HTTPConnection, IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sqlite3
@@ -54,6 +55,41 @@ class SchedulerTest(unittest.TestCase):
 
     def submit(self, key, data=PAYLOAD):
         return self.http("POST", JOBS, data, **{"Idempotency-Key": key})
+
+    def test_only_chat_template_step_overflow_is_reported_as_context_overflow(self):
+        class Upstream(BaseHTTPRequestHandler):
+            def do_POST(self):
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = json.dumps({"error": {"message": request["input"], "code": 400}}).encode()
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
+            thread = Thread(target=upstream.serve_forever)
+            thread.start()
+            try:
+                address = f"127.0.0.1:{upstream.server_port}"
+                with patch.object(model_api, "CHAT_ADDRESS", address):
+                    status, headers, body = self.http("POST", "/v1/responses", {
+                        "input": model_api.TEMPLATE_STEP_OVERFLOW,
+                    })
+                    self.assertEqual(status, 400)
+                    self.assertEqual(headers["x-should-retry"], "false")
+                    self.assertEqual(body["error"]["code"], "context_length_exceeded")
+                    self.assertIn(model_api.TEMPLATE_STEP_OVERFLOW, body["error"]["message"])
+
+                    status, _, body = self.http("POST", "/v1/responses", {"input": "Invalid schema"})
+                    self.assertEqual(status, 400)
+                    self.assertEqual(body, {"error": {"message": "Invalid schema", "code": 400}})
+            finally:
+                upstream.shutdown()
+                thread.join()
 
     def test_estimate_uses_nearby_runs_and_ignores_outliers_at_the_median(self):
         samples = [(100, 240, 0, seconds, True) for seconds in (40, 42, 600)]
