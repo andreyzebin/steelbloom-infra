@@ -114,6 +114,14 @@
 |------|--------|
 | `minimax_h3_image_pruned_w4a8.safetensors` | 12 GB |
 
+**Экспериментальный вариант:** профиль `minimax-h3-image-uncensored` — тот же официальный
+DiT, но вместо штатного энкодера `qwen3vl_32b_minimax_h3-Q4_K_M.gguf` используется
+`Sakura-MiniMax-H3-TextEncoder-Uncensored-Q4_K_M.gguf` (см. секцию 2). Отдельного
+uncensored DiT для картинок не существует: лицензия MiniMax-H3-Image запрещает обход
+guardrails, и «uncensored image»-решения в сообществе — это всегда официальный DiT +
+abliterated текстовый энкодер. Помечен `status: experimental` в `workflows.json`:
+снят фильтр только с энкодера промпта, поведение DiT не проверялось систематически.
+
 ---
 
 ### 9. Qwen4 35B A3B (чат-модель Steelbloom)

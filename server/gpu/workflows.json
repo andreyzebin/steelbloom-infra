@@ -36,6 +36,44 @@
     },
     "backend": "comfyui"
   },
+  "minimax_h3_image_uncensored": {
+    "model": "minimax-h3-image-uncensored",
+    "graph": "minimax-h3-image-uncensored.json",
+    "estimate": {
+      "size_node": "4"
+    },
+    "timeout": 480,
+    "media_type": "image/png",
+    "suffix": ".png",
+    "output_node": "8",
+    "max_reference_images": 16,
+    "reference_inputs": {
+      "node": "4",
+      "input_prefix": "images.image_"
+    },
+    "bindings": {
+      "prompt": [
+        [
+          "4",
+          "prompt"
+        ]
+      ],
+      "seed": [
+        [
+          "6",
+          "seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "8",
+          "filename_prefix"
+        ]
+      ]
+    },
+    "backend": "comfyui",
+    "status": "experimental"
+  },
   "minimax_h3_video": {
     "model": "minimax-h3-video",
     "graph": "minimax-h3-video.json",
@@ -138,7 +176,8 @@
         ]
       ]
     },
-    "backend": "comfyui"
+    "backend": "comfyui",
+    "status": "experimental"
   },
   "minimax_h3_video_turbo": {
     "model": "minimax-h3-video-turbo",
