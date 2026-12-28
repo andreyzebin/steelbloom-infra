@@ -22,6 +22,7 @@
           lookup('ansible.builtin.file', gpu_assets_dir + '/comfy_checkpoint.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-image.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-uncensored.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-fast.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-turbo.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/qwen-image.json') +
@@ -213,6 +214,7 @@
         - comfy_checkpoint.py
         - minimax-h3-image.json
         - minimax-h3-video.json
+        - minimax-h3-video-uncensored.json
         - minimax-h3-video-fast.json
         - minimax-h3-video-turbo.json
         - qwen-image.json

@@ -88,6 +88,58 @@
     },
     "backend": "comfyui"
   },
+  "minimax_h3_video_uncensored": {
+    "model": "minimax-h3-video-uncensored",
+    "graph": "minimax-h3-video-uncensored.json",
+    "estimate": {
+      "size_node": "6"
+    },
+    "timeout": 900,
+    "media_type": "video/mp4",
+    "suffix": ".mp4",
+    "output_node": "16",
+    "reference": true,
+    "duration": {
+      "fps": 24,
+      "first_frame": 1,
+      "default": 10,
+      "min": 4,
+      "max": 12
+    },
+    "bindings": {
+      "prompt": [
+        [
+          "6",
+          "prompt"
+        ]
+      ],
+      "seed": [
+        [
+          "7",
+          "noise_seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "16",
+          "filename_prefix"
+        ]
+      ],
+      "reference_image": [
+        [
+          "1",
+          "image"
+        ]
+      ],
+      "frames": [
+        [
+          "6",
+          "length"
+        ]
+      ]
+    },
+    "backend": "comfyui"
+  },
   "minimax_h3_video_turbo": {
     "model": "minimax-h3-video-turbo",
     "graph": "minimax-h3-video-turbo.json",
