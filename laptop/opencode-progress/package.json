@@ -1,0 +1,5 @@
+{
+  "name": "steelbloom-progress",
+  "type": "module",
+  "exports": {"./tui": "./tui.tsx"}
+}

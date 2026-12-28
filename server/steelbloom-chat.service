@@ -1,0 +1,12 @@
+[Unit]
+Description=Steelbloom CPU chat (Qwen3.5 0.8B)
+
+[Service]
+WorkingDirectory=%h/llm-eval
+Environment=LD_LIBRARY_PATH=%h/llm-eval/engine/llama-b13368:%h/llm-eval/deps/usr/lib/x86_64-linux-gnu
+ExecStart=%h/llm-eval/engine/llama-b13368/llama-server -m %h/llm-eval/Qwen3.5-0.8B-Artemis-Q4_K_M.gguf -ngl 0 -t 8 -np 1 -c 4096 --host 127.0.0.1 --port 18091 --reasoning off
+Restart=on-failure
+RestartSec=3s
+
+[Install]
+WantedBy=default.target

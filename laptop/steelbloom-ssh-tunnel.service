@@ -1,0 +1,11 @@
+[Unit]
+Description=Reconnect the Steelbloom AI gateway over SSH
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/repos/steelbloom-infra/laptop/gpu-tunnel.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

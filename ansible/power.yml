@@ -1,0 +1,96 @@
+---
+- name: Install the restricted Steelbloom power-off account
+  hosts: steelbloom
+  become: true
+  gather_facts: false
+  vars:
+    power_user: steelbloom-power
+    power_entry: /usr/local/libexec/steelbloom-poweroff
+    power_home: /var/lib/steelbloom-power
+  tasks:
+    - name: Require explicit power provisioning and the operator public key
+      ansible.builtin.assert:
+        that:
+          - power_enable | default(false) | bool
+          - ansible_user is match('^[a-z_][a-z0-9_-]*$') and ansible_user != 'root'
+          - (power_operator_source_ip | default('')) is match('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+          - (power_operator_public_key | default('')) is match('^(ssh-ed25519|sk-ssh-ed25519@openssh.com) [A-Za-z0-9+/]+={0,2}$')
+          - (power_operator_public_key | default('')).startswith('sk-') or (power_allow_software_key | default(false) | bool)
+        fail_msg: >-
+          Set power_enable=true, power_operator_source_ip and the dedicated SSH public key without its comment.
+          Hardware keys are the default. An isolated operator or an explicitly confirmed SSH agent
+          can use a dedicated software key with power_allow_software_key=true.
+
+    - name: Create a group reserved for the power account
+      ansible.builtin.group:
+        name: "{{ power_user }}"
+        system: true
+
+    - name: Create the directory for installed system helpers
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+
+    - name: Install the restricted login shell
+      ansible.builtin.copy:
+        src: ../server/poweroff.py
+        dest: "{{ power_entry }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Create the dedicated account without a password
+      ansible.builtin.user:
+        name: "{{ power_user }}"
+        group: "{{ power_user }}"
+        system: true
+        home: "{{ power_home }}"
+        create_home: false
+        shell: "{{ power_entry }}"
+        password_lock: true
+
+    - name: Keep the SSH configuration owned by root
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: "{{ power_user }}"
+        mode: "0750"
+      loop:
+        - "{{ power_home }}"
+        - "{{ power_home }}/.ssh"
+
+    - name: Authorize only the dedicated operator key on the direct link
+      ansible.builtin.copy:
+        dest: "{{ power_home }}/.ssh/authorized_keys"
+        owner: root
+        group: "{{ power_user }}"
+        mode: "0640"
+        content: |
+          from="{{ power_operator_source_ip }}",restrict{{ ',verify-required' if power_operator_public_key.startswith('sk-') else '' }},command="{{ power_entry }}" {{ power_operator_public_key }}
+        validate: "/usr/bin/ssh-keygen -l -f %s"
+
+    - name: Allow exactly one power-off command with inhibitors respected
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/steelbloom-power
+        owner: root
+        group: root
+        mode: "0440"
+        content: |
+          steelbloom-power ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password --check-inhibitors=yes poweroff
+        validate: "/usr/sbin/visudo -cf %s"
+
+    - name: Recreate the private scheduler socket directory on boot
+      ansible.builtin.copy:
+        dest: /etc/tmpfiles.d/steelbloom-power.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          d /run/steelbloom-power 2710 {{ ansible_user }} steelbloom-power -
+
+    - name: Prepare the private scheduler socket directory now
+      ansible.builtin.command: /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/steelbloom-power.conf
+      changed_when: false

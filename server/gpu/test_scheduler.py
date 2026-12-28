@@ -1,0 +1,467 @@
+"""Contract and recovery tests without CUDA, systemd, or production state."""
+from concurrent.futures import ThreadPoolExecutor
+import base64
+from contextlib import closing
+from http.client import HTTPConnection, IncompleteRead
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
+import unittest
+from unittest.mock import patch
+
+import job_store
+import comfy_workflows
+import estimates
+import media_refs
+import model_api
+from runtime import CHAT_MODEL, select_chat, selected_chat
+import side_queue
+import worker
+
+JOBS = "/api/v1/jobs"
+PAYLOAD = {"model": "ming-image", "input": {"prompt": "A turquoise circle on a cream background"}}
+
+
+class SchedulerTest(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(TemporaryDirectory())
+        self.path = Path(temporary)
+        with closing(self.connect()) as db:
+            job_store.enable_queue(db)
+        self.server = self.enterContext(model_api.create_server(self.path, self.connect, port=0))
+        thread = Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def connect(self):
+        return job_store.connect(self.path)
+
+    def http(self, method, path, data=None, **headers):
+        if data is not None and not isinstance(data, bytes):
+            data = json.dumps(data)
+            headers["Content-Type"] = "application/json"
+        with closing(HTTPConnection("127.0.0.1", self.server.server_port, timeout=6)) as conn:
+            conn.request(method, path, body=data, headers=headers)
+            response = conn.getresponse()
+            body = response.read()
+            if "json" in response.getheader("Content-Type", ""):
+                body = json.loads(body)
+            return response.status, dict(response.getheaders()), body
+
+    def submit(self, key, data=PAYLOAD):
+        return self.http("POST", JOBS, data, **{"Idempotency-Key": key})
+
+    def test_estimate_uses_nearby_runs_and_ignores_outliers_at_the_median(self):
+        samples = [(100, 240, 0, seconds, True) for seconds in (40, 42, 600)]
+        samples.append((400, 480, 0, 900, True))
+        self.assertEqual(estimates.nearest(100, 240, 0, samples), (42, 3, 3, False))
+        self.assertIsNone(estimates.nearest(100, 240, 0, []))
+        self.assertGreater(estimates.nearest(100, 480, 0, samples[:3])[0], 42)
+
+    def test_estimate_tracks_active_time_across_pause(self):
+        self.assertEqual(estimates.elapsed_seconds({"deadline": 580, "paused_at": 140}, 480, 170), 40)
+        self.assertEqual(estimates.elapsed_seconds({"deadline": 610, "paused_at": None}, 480, 170), 40)
+
+    def test_status_uses_render_duration_before_chat_recovery(self):
+        self.create_render("measured")
+        with closing(self.connect()) as db:
+            measured = job_store.get_job(db, "measured")
+            with db:
+                db.execute("UPDATE renders SET deadline=? WHERE job_id='measured'", (100 + measured["timeout"],))
+                estimates.record(db, measured, job_store.WORKFLOWS["image"], 142)
+            output = json.dumps([{"metadata": {"width": 1280, "height": 720}}])
+            job_store.update(db, "measured", state="succeeded", output=output)
+        self.create_render("active")
+        status = self.http("GET", "/api/v1/status")[2]
+        self.assertEqual(status["active_job"]["id"], "active")
+        self.assertEqual(status["active_job_estimate"]["total_seconds"], 42)
+        self.assertEqual(status["active_job_estimate"]["measured_samples"], 1)
+
+    def test_workspace_migration_preserves_existing_reference(self):
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE image_refs (id TEXT PRIMARY KEY, media_type TEXT, payload BLOB, seen REAL)")
+            db.execute("INSERT INTO image_refs VALUES ('img_test','image/png',?,123)", (b"fixture",))
+            db.commit()
+            media_refs.setup(db)
+            media_refs.setup(db)
+            row = db.execute("SELECT payload,workspace_id,created,expires_at,transient FROM image_refs").fetchone()
+            self.assertEqual(tuple(row), (b"fixture", "default", 123, 123 + media_refs.LIFETIME, 1))
+
+    def test_workspace_reference_lifecycle(self):
+        root = "/api/v1/workspaces"
+        for workspace in ("one", "two"):
+            self.assertEqual(self.http("POST", root, {"id": workspace, "label": workspace})[0], 201)
+        payload = b"\xff\xd8\xfftest"
+        headers = {"Content-Type": "image/jpeg"}
+        first = self.http("POST", root + "/one/references?pinned=true&importance=high", payload, **headers)[2]
+        second = self.http("POST", root + "/two/references", payload, **headers)[2]
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["media_type"], "image/jpeg")
+        self.assertEqual(self.http("POST", root + "/one/references", payload, **headers)[2], first)
+        self.assertEqual(self.http("PATCH", root + "/one", {"label": "Renamed"})[2]["label"], "Renamed")
+        self.assertEqual(self.http("DELETE", root + "/one/references")[0], 405)
+        self.assertEqual(self.http("DELETE", root + "/two/references/" + first["id"])[0], 404)
+        self.assertEqual(self.http("DELETE", root + "/one")[0], 409)
+        self.assertEqual(self.http("GET", first["href"])[2]["id"], first["id"])
+        data = {"model": "minimax-h3-image", "input": {"prompt": "Edit", "reference_ids": [first["id"]]}}
+        self.assertEqual(self.submit("edit-with-workspace", data)[0], 202)
+        self.assertEqual(self.http("DELETE", first["href"])[0], 409)
+        self.assertEqual(self.http("POST", JOBS + "/edit-with-workspace/cancel", {})[0], 200)
+        self.assertEqual(self.http("DELETE", first["href"])[0], 204)
+        self.assertEqual(self.http("GET", first["href"])[0], 404)
+
+    def create_render(self, job="render"):
+        self.assertEqual(self.submit(job)[0], 202)
+        with closing(self.connect()) as db:
+            self.assertTrue(job_store.claim(db, job))
+            job_store.update(db, job, state="running", prompt_id="comfy-prompt")
+            with db:
+                db.execute("INSERT INTO renders VALUES (?,42,84,?,NULL)", (job, time.time() + 60))
+
+    def test_inference_identity_and_allocation(self):
+        with patch.object(model_api, "HTTPConnection", side_effect=ConnectionRefusedError):
+            model = self.http("GET", "/v1/models")[2]["data"][0]
+        status = self.http("GET", "/api/v1/status")[2]
+        catalog = self.http("GET", "/api/v1/models")[2]
+        self.assertEqual(model["id"], status["inference"]["model"])
+        self.assertEqual(catalog["inference"]["model"], CHAT_MODEL)
+        started, done = Event(), Event()
+
+        def fake_proxy(handler, body):
+            started.set()
+            done.wait(3)
+            handler.reply(200, "test")
+
+        with patch.object(self.server.RequestHandlerClass, "proxy", new=fake_proxy):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                chat = pool.submit(self.http, "POST", "/v1/responses", {"input": "test", "model": CHAT_MODEL})
+                try:
+                    self.assertTrue(started.wait(2))
+                    status = self.http("GET", "/api/v1/status")[2]
+                    self.assertEqual(status["allocation"]["model"], CHAT_MODEL)
+                    self.assertEqual(status["inference"]["active_requests"], 1)
+                finally:
+                    done.set()
+                self.assertEqual(chat.result()[1]["X-Steelbloom-Scheduler"], "/api/v1/status")
+        self.create_render()
+        status = self.http("GET", "/api/v1/status")[2]
+        self.assertEqual(status["allocation"]["job_id"], "render")
+        self.assertFalse(status["inference"]["admission_open"])
+
+    def test_inference_switch_uses_the_same_gpu_lease(self):
+        alt = "fixture-q4"
+        weights = self.path / "weights.gguf"
+        weights.touch()
+        (self.path / "chat-profiles.json").write_text(json.dumps({
+            alt: {"weights": [str(weights)], "kv_disk": str(self.path / "q4-kv")},
+        }))
+        switched = []
+
+        def switch(name):
+            with (self.path / "inference.lock").open("a") as lease:
+                self.assertFalse(model_api.take_shared(lease))
+            select_chat(self.path, name)
+            switched.append(name)
+
+        self.server = self.enterContext(model_api.create_server(self.path, self.connect, port=0, switch_chat=switch))
+        thread = Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+
+        def proxy(handler, body):
+            handler.reply(200, selected_chat(self.path))
+
+        with patch.object(self.server.RequestHandlerClass, "proxy", new=proxy):
+            for name in (alt, alt, CHAT_MODEL):
+                status, _, response = self.http("POST", "/v1/responses", {"model": name, "input": "test"})
+                self.assertEqual((status, response["error"]["message"]), (200, name))
+            self.assertEqual(self.http("POST", "/v1/responses", {"model": "missing", "input": "test"})[0], 404)
+            self.create_render()
+            with patch.object(model_api, "CHAT_WAIT", 0):
+                self.assertEqual(self.http("POST", "/v1/responses", {"model": alt, "input": "test"})[0], 503)
+        self.assertEqual(switched, [alt, CHAT_MODEL])
+
+    def test_chat_switch_recovers_when_systemd_stop_times_out(self):
+        timeout = worker.subprocess.TimeoutExpired("systemctl stop", 40)
+        with (patch.object(worker, "STATE", self.path),
+              patch.object(worker, "active", return_value=True),
+              patch.object(worker, "request", return_value={
+                  "ready": True, "model": CHAT_MODEL, "running": 0, "waiting": 0,
+              }),
+              patch.object(worker, "park_qwen_cache"),
+              patch.object(worker, "unit", side_effect=[timeout, None]) as unit):
+            with self.assertRaisesRegex(RuntimeError, "Could not load fixture-q4"):
+                worker.switch_chat_profile("fixture-q4")
+        self.assertEqual(selected_chat(self.path), CHAT_MODEL)
+        self.assertEqual([item.args for item in unit.call_args_list],
+                         [("stop", worker.QWEN), ("start", worker.QWEN)])
+
+    def test_reference_admission_binding_and_replay(self):
+        raw = b"\x89PNG\r\n\x1a\nfixture"
+        url = "data:image/png;base64," + base64.b64encode(raw).decode()
+        ref = media_refs.parse_inline_image(url)[0]
+        request = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]}
+        payload = {"model": "ltx-image-to-video", "input": {"prompt": "Camera pans", "reference_id": ref}}
+        self.assertEqual(self.submit("anchor", payload)[2]["code"], "image_reference_missing")
+        with closing(self.connect()) as db:
+            annotated = media_refs.attach_references(db, json.dumps(request).encode())
+        self.assertIn(ref.encode(), annotated)
+        self.assertEqual(self.submit("anchor", payload)[0], 202)
+        self.assertEqual(self.submit("anchor", payload)[0], 200)
+        changed = {**payload, "input": {**payload["input"], "duration_seconds": 4}}
+        self.assertEqual(self.submit("anchor", changed)[2]["code"], "idempotency_conflict")
+        with closing(self.connect()) as db, patch.object(Path, "home", return_value=self.path):
+            profile = job_store.WORKFLOWS[job_store.MODELS[payload["model"]]]
+            graph = comfy_workflows.build(db, job_store.get_job(db, "anchor"), "image_to_video", profile)
+            node, field = profile["bindings"]["frames"][0]
+            duration = profile["duration"]
+            self.assertEqual(graph[node]["inputs"][field], duration["default"] * duration["fps"] + duration["first_frame"])
+            staged = comfy_workflows.input_directory() / "anchor.png"
+            self.assertEqual(staged.read_bytes(), raw)
+            comfy_workflows.cleanup("anchor")
+            self.assertFalse(staged.exists())
+
+    def test_ordered_references_for_image_editing(self):
+        fixtures = [b"\x89PNG\r\n\x1a\nfirst", b"\xff\xd8\xffsecond"]
+        urls = [f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+                for mime, raw in zip(("image/png", "image/jpeg"), fixtures)]
+        refs = [media_refs.parse_inline_image(url)[0] for url in urls]
+        request = {"messages": [{"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": url}} for url in urls
+        ]}]}
+        payload = {"model": "minimax-h3-image", "input": {"prompt": "Edit <Picture 1>", "reference_ids": refs}}
+        self.assertEqual(self.submit("edit", payload)[2]["code"], "image_reference_missing")
+        with closing(self.connect()) as db:
+            media_refs.attach_references(db, json.dumps(request).encode())
+        self.assertEqual(self.submit("edit", payload)[0], 202)
+        self.assertEqual(self.submit("edit", payload)[0], 200)
+        swapped = {**payload, "input": {**payload["input"], "reference_ids": refs[::-1]}}
+        self.assertEqual(self.submit("edit", swapped)[2]["code"], "idempotency_conflict")
+        with closing(self.connect()) as db, patch.object(Path, "home", return_value=self.path):
+            kind = job_store.MODELS[payload["model"]]
+            profile = job_store.WORKFLOWS[kind]
+            graph = comfy_workflows.build(db, job_store.get_job(db, "edit"), kind, profile)
+            conditioning = graph[profile["reference_inputs"]["node"]]["inputs"]
+            for index, raw in enumerate(fixtures):
+                node, slot = conditioning[f"images.image_{index}"]
+                path = self.path / "comfyui/app/input" / graph[node]["inputs"]["image"]
+                self.assertEqual(slot, 0)
+                self.assertEqual(path.read_bytes(), raw)
+            comfy_workflows.cleanup("edit", len(refs))
+            self.assertFalse(list(comfy_workflows.input_directory().iterdir()))
+
+    def test_concurrent_submission_and_conflict(self):
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(self.submit, ["one", "one"])
+        self.assertEqual({first[0], second[0]}, {200, 202})
+        self.assertEqual(first[1]["Location"], JOBS + "/one")
+        self.assertEqual(first[2]["seed"], second[2]["seed"])
+        self.assertNotIn("prompt", first[2])
+        self.assertNotIn("prompt_id", first[2])
+        conflict = self.submit("one", {**PAYLOAD, "seed": first[2]["seed"]})
+        self.assertEqual(conflict[0], 409)
+        self.assertEqual(conflict[1]["Content-Type"], "application/problem+json")
+        self.assertEqual(conflict[2]["code"], "idempotency_conflict")
+        self.assertEqual(self.http("GET", JOBS)[2]["items"][0]["id"], "one")
+        self.assertEqual(len(self.http("GET", JOBS)[2]["items"]), 1)
+
+    def test_fifo_cancel_and_full_queue(self):
+        for n in range(job_store.MAX_QUEUED):
+            self.assertEqual(self.submit(f"job-{n}")[0], 202)
+        status, headers, body = self.submit("excess")
+        self.assertEqual((status, body["code"], headers["Retry-After"]), (429, "queue_full", "3"))
+        self.assertEqual(self.submit("job-0")[0], 200)
+        self.assertEqual(self.http("POST", JOBS + "/job-0/cancel", {})[2]["state"], "cancelled")
+        self.assertEqual(self.http("POST", JOBS + "/job-0/cancel", {})[0], 200)
+        self.assertEqual(self.submit("job-0")[2]["state"], "cancelled")
+        self.assertEqual(self.submit("excess")[0], 202)
+        with closing(self.connect()) as db:
+            self.assertFalse(job_store.claim(db, "job-0"))
+            self.assertEqual(job_store.next_job(db)["id"], "job-1")
+            self.assertTrue(job_store.claim(db, "job-1"))
+        self.assertEqual(self.http("POST", JOBS + "/job-1/cancel", {})[0], 409)
+        first = self.http("GET", JOBS + "?limit=2")[2]
+        second = self.http("GET", JOBS + "?limit=2&before=" + first["next_cursor"])[2]
+        self.assertFalse({j["id"] for j in first["items"]} & {j["id"] for j in second["items"]})
+
+    def test_running_cancellation_waits_for_gpu_recovery(self):
+        self.assertEqual(self.submit("render")[0], 202)
+        with closing(self.connect()) as db:
+            self.assertTrue(job_store.claim(db, "render"))
+            job_store.update(db, "render", state="running")
+        route = JOBS + "/render/cancel"
+        self.assertEqual(self.http("POST", route, {})[0], 409)
+        status, _, view = self.http("POST", route, {"allow_running": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(view["state"], "running")
+        self.assertTrue(view["cancel_requested"])
+        self.assertEqual(self.http("POST", route, {"allow_running": True})[0], 200)
+        with closing(self.connect()) as db:
+            self.assertFalse(job_store.complete_render(db, "render", [{"filename": "late.mp4"}]))
+            self.assertEqual(job_store.next_job(db)["state"], "restoring")
+            job_store.complete_cancellation(db, "render", True)
+        view = self.http("GET", JOBS + "/render")[2]
+        self.assertEqual(view["state"], "cancelled")
+        self.assertEqual(view["artifacts"], [])
+        self.assertFalse(view["cancel_requested"])
+        with closing(self.connect()) as db:
+            self.assertIsNone(job_store.next_job(db))
+
+    def test_wait_expiry_keeps_job_and_terminal_replay_after_restart(self):
+        self.submit("waited")
+        start = time.monotonic()
+        response = self.http("GET", JOBS + "/waited?wait=1")
+        self.assertGreaterEqual(time.monotonic() - start, .9)
+        self.assertEqual(response[2]["state"], "queued")
+        with closing(self.connect()) as db:
+            job_store.cancel(db, "waited")
+        self.assertEqual(self.http("GET", JOBS + "/waited?wait=90")[2]["state"], "cancelled")
+        with closing(self.connect()) as reopened:
+            row, created = job_store.submit(reopened, "waited", "image", PAYLOAD["input"]["prompt"], None, 240)
+            self.assertFalse(created)
+            self.assertEqual(job_store.state_of(reopened, row), "cancelled")
+
+    def test_artifact_and_browser_guards(self):
+        self.submit("asset")
+        path = JOBS + "/asset/artifacts/0"
+        self.assertEqual(self.http("GET", path)[0], 409)
+        relative = "Steelbloom/asset"
+        fake = self.path / "comfyui/app/output" / relative / "image_1.png"
+        fake.parent.mkdir(parents=True)
+        fake.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+        artifact = {"filename": fake.name, "subfolder": relative, "metadata": {"width": 1280}}
+        with closing(self.connect()) as db:
+            job_store.update(db, "asset", state="succeeded", output=json.dumps([artifact]))
+        with patch.object(Path, "home", return_value=self.path):
+            status, headers, body = self.http("GET", path)
+            self.assertEqual((status, headers["Content-Type"], body), (200, "image/png", fake.read_bytes()))
+            self.assertEqual(self.http("GET", JOBS + "/asset/artifacts/1")[0], 404)
+        self.assertEqual(self.http("POST", JOBS + "/asset/cancel")[0], 415)
+        self.assertEqual(self.http("GET", JOBS, Origin="https://untrusted.example")[0], 403)
+
+    def test_interrupt_is_explicit_scoped_and_idempotent(self):
+        self.create_render()
+        request = {"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Hello"}]}
+        chat = "/v1/chat/completions"
+        with patch.object(model_api, "CHAT_WAIT", 0):
+            for _ in range(3):
+                self.assertEqual(self.http("POST", chat, request)[0], 503)
+        invalid = self.http("POST", chat, request, **{"X-Steelbloom-Interrupt": "other", "Idempotency-Key": "turn"})
+        self.assertEqual((invalid[0], invalid[1]["x-should-retry"]), (409, "false"))
+        with closing(self.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM side_turns").fetchone()[0], 0)
+            self.assertEqual(side_queue.enqueue(db, "render", "http-turn"), "http-turn")
+            side_queue.transition(db, "http-turn", ("waiting",), "released")
+        replay = self.http("POST", chat, request, **{"X-Steelbloom-Interrupt": "render", "Idempotency-Key": "turn"})
+        self.assertEqual((replay[0], replay[1]["x-should-retry"]), (409, "false"))
+
+    def test_valid_interrupt_releases_the_explicit_lease(self):
+        self.create_render()
+        headers = {"X-Steelbloom-Interrupt": "render", "Idempotency-Key": "accepted"}
+
+        def fake_proxy(handler, body, **options):
+            self.assertEqual(json.loads(body)["max_tokens"], 512)
+            handler.reply(200, "simulated reply")
+
+        with patch.object(self.server.RequestHandlerClass, "proxy", new=fake_proxy):
+            with ThreadPoolExecutor(max_workers=1) as pool, closing(self.connect()) as db:
+                request = pool.submit(
+                    self.http, "POST", "/v1/chat/completions",
+                    {"model": "qwen4-35b-a3b", "max_tokens": 1000, "messages": [{"role": "user", "content": "Hello"}]},
+                    **headers,
+                )
+                for _ in range(100):
+                    if side_queue.transition(db, "http-accepted", ("waiting",), "ready", ttl=10):
+                        break
+                    time.sleep(.02)
+                self.assertEqual(request.result()[0], 200)
+                for _ in range(50):
+                    if side_queue.read(db, "http-accepted")["state"] == "released":
+                        break
+                    time.sleep(.02)
+                self.assertEqual(side_queue.read(db, "http-accepted")["state"], "released")
+
+    def test_existing_single_job_database_can_switch_to_fifo(self):
+        with closing(self.connect()) as db:
+            db.execute("CREATE UNIQUE INDEX one_gpu_job ON jobs ((1)) WHERE state IN ('queued','running','restoring')")
+        self.assertEqual(self.submit("first")[0], 202)
+        self.assertEqual(self.submit("second")[0], 429)
+        with closing(self.connect()) as db:
+            job_store.enable_queue(db)
+        self.assertEqual(self.submit("second")[0], 202)
+        with closing(self.connect()) as db:
+            self.assertEqual(job_store.next_job(db)["id"], "first")
+
+    def test_restart_discards_stale_interrupts_and_expired_grants(self):
+        self.create_render()
+        with closing(self.connect()) as db:
+            side_queue.enqueue(db, "render", "expired")
+            with db:
+                db.execute("UPDATE side_turns SET expires=? WHERE id='expired'", (time.time() - 1,))
+            self.assertFalse(side_queue.transition(db, "expired", ("waiting",), "ready"))
+            side_queue.enqueue(db, "render", "stale")
+            side_queue.cancel_stale(db)
+            self.assertEqual(side_queue.read(db, "stale")["state"], "failed")
+            self.assertIsNone(side_queue.enqueue(db, "render", "stale"))
+
+    def test_truncated_backend_ack_is_a_recoverable_transport_error(self):
+        with patch.object(worker, "urlopen") as urlopen:
+            urlopen.return_value.__enter__.return_value.read.side_effect = IncompleteRead(b'{"prompt')
+            with self.assertRaises(OSError):
+                worker.request("http://127.0.0.1:8188/prompt", {"prompt": {}})
+
+    def test_locked_unconfirmed_checkpoint_is_never_unlocked(self):
+        self.create_render()
+        with closing(self.connect()) as db:
+            with db:
+                db.execute("UPDATE renders SET paused_at=? WHERE job_id='render'", (time.time(),))
+                db.execute("INSERT INTO job_control (job_id,pause_phase) VALUES ('render','pausing')")
+            with patch.object(worker, "checkpoint_state", return_value="locked"), patch.object(worker, "checkpoint_request") as checkpoint:
+                with self.assertRaises(worker.MediaCheckpointError):
+                    worker.render_media(db, job_store.get_job(db, "render"))
+                checkpoint.assert_not_called()
+
+    def test_recovery_does_not_stop_foreign_work_or_start_offline_chat(self):
+        self.create_render()
+        with closing(self.connect()) as db:
+            with db:
+                db.execute("INSERT INTO job_control (job_id,restore_chat) VALUES ('render',0)")
+            job_store.update(db, "render", state="restoring")
+            with (patch.object(worker, "active", side_effect=lambda name: name == worker.COMFY),
+                  patch.object(worker, "checkpoint_state", return_value="running"),
+                  patch.object(worker, "request", return_value={"queue_running": [[0, "foreign"]], "queue_pending": []}),
+                  patch.object(worker, "unit") as unit,
+                  patch.object(worker.time, "sleep")):
+                worker.recover(db, job_store.get_job(db, "render"))
+                unit.assert_not_called()
+                self.assertIsNotNone(job_store.get_job(db, "render")["recovery_error"])
+            with patch.object(worker, "active", return_value=False), patch.object(worker, "unit") as unit:
+                worker.recover(db, job_store.get_job(db, "render"))
+                unit.assert_not_called()
+                self.assertEqual(job_store.get_job(db, "render")["qwen_ready"], 0)
+
+    def test_chat_boot_warmup_waits_for_work_and_records_ready_boot(self):
+        marker = self.path / "chat-warmed-boot"
+        with closing(self.connect()) as db, patch.object(worker, "STATE", self.path):
+            with (patch.object(worker, "active", return_value=False),
+                  patch.object(worker, "unit") as unit,
+                  patch.object(worker, "wait_for") as ready):
+                self.assertEqual(self.submit("queued")[0], 202)
+                self.assertFalse(worker.warm_chat(db, "boot", marker))
+                unit.assert_not_called()
+                self.assertFalse(marker.exists())
+                job_store.cancel(db, "queued")
+                self.assertTrue(worker.warm_chat(db, "boot", marker))
+                unit.assert_called_once_with("start", worker.QWEN)
+                ready.assert_called_once()
+                self.assertEqual(marker.read_text(), "boot\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

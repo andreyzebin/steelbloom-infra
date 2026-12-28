@@ -1,0 +1,317 @@
+---
+- name: Deploy the Steelbloom GPU worker
+  hosts: steelbloom
+  gather_facts: true
+  vars:
+    gpu_home: "{{ ansible_facts.user_dir }}"
+    gpu_install: "{{ gpu_home }}/.local/lib/steelbloom/gpu"
+    gpu_assets_dir: "{{ playbook_dir }}/../server/gpu"
+    gpu_version: >-
+      {{
+        (
+          lookup('ansible.builtin.file', gpu_assets_dir + '/worker.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/model_api.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/jobs_api.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/estimates.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/job_store.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/runtime.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/media_refs.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/comfy_workflows.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/power_drain.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/side_queue.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/comfy_checkpoint.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/ming-image.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-image.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/ltx-video.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/ltx-image-to-video.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-fast.json') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/workflows.json') +
+          (gpu_auto_window_models | default(''))
+        ) | hash('sha256')
+      }}
+    gpu_release: "{{ gpu_install }}/releases/{{ gpu_version }}"
+    gpu_bridge_release: >-
+      {{ gpu_install }}/bridge/{{ lookup('ansible.builtin.file', gpu_assets_dir + '/comfy_checkpoint.py') | hash('sha256') }}
+    gpu_nvidia_revision: ffac063f7b71b9a8c7208432ef9a5ef76eef0004
+    gpu_nvidia_sha256: 707fa7f54136824d6c1d6dd724b9b1717610f831033c00d06da474de363a06db
+    gpu_units: "{{ gpu_home }}/.config/systemd/user"
+    qwen_q4_stem: Qwen4-35B-A3B-GSQ-RCO-Q4_K_S
+    qwen_q4_models: "{{ gpu_home }}/llm-eval/qwen4/ista/models"
+    qwen_q4_cache: "{{ gpu_home }}/.cache/steelbloom/qwen4-gsq-q4-kv"
+  tasks:
+    - name: Check existing model and ComfyUI installation
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ gpu_home }}/llm-eval/qwen4/ista/seppia/bin/seppia"
+        - "{{ gpu_home }}/llm-eval/qwen4/ista/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"
+        - "{{ gpu_home }}/llm-eval/qwen4/ista/dflash2/model.safetensors"
+        - "{{ gpu_units }}/steelbloom-comfyui.service"
+      register: gpu_assets
+
+    - name: Require existing assets before installing
+      ansible.builtin.assert:
+        that: gpu_assets.results | map(attribute='stat.exists') | min
+        fail_msg: Provision the existing Qwen4 assets and ComfyUI unit first.
+
+    - name: Provision the MiniMax H3 Image weights
+      ansible.builtin.get_url:
+        url: "{{ h3_image_source }}{{ item.path }}"
+        dest: "{{ gpu_home }}/comfyui/app/models/{{ item.path }}"
+        checksum: "sha256:{{ item.sha256 }}"
+        mode: "0644"
+        timeout: 120
+      vars:
+        h3_image_source: https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/bacff39403ac8e4a4cb6e34d5a130455b3da3bf2/
+      loop:
+        - path: diffusion_models/minimax_h3_image_pruned_w4a8.safetensors
+          sha256: 517cc19b85348386f4df7c806dce80d839d0899e7cdaa3e1dbb09de964381dbb
+        - path: vae/minimax_h3_image_vae_fp16.safetensors
+          sha256: d80e9c2e5cfc9844869961ff5a58c9a9e52182df6bfb30b26018dd7f348721af
+      tags: [never, h3_image_weights]
+
+    - name: Install the Qwen4 vision projector
+      ansible.builtin.get_url:
+        url: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/3260a77d6f04ad2a5b227b1915b6a1d148140fad/mmproj-BF16.gguf
+        dest: "{{ gpu_home }}/llm-eval/qwen4/ista/models/mmproj-BF16.gguf"
+        checksum: sha256:db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e
+        mode: "0644"
+
+    - name: Download the Qwen4 GSQ-RCO Q4 comparison weights
+      ansible.builtin.get_url:
+        url: "https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF/resolve/5b8788d17dd22efd7ba0b78c05ac2d02ce35a121/{{ qwen_q4_stem }}-00001-of-00002.gguf"
+        dest: "{{ qwen_q4_models }}/{{ qwen_q4_stem }}-00001-of-00002.gguf"
+        checksum: sha256:1176f80cdc04a581ce8490405217ee98112fd96fec488d02d8bd6d4f4390f374
+        mode: "0644"
+        timeout: 120
+      tags: [never, qwen_q4_weights]
+
+    - name: Reuse the installed PLE table for Qwen4 GSQ-RCO Q4
+      ansible.builtin.file:
+        src: ../ple-iq4-nl.gguf
+        dest: "{{ qwen_q4_models }}/{{ qwen_q4_stem }}-00002-of-00002.gguf"
+        state: link
+      tags: [never, qwen_q4_weights]
+
+    - name: Create private KV cache and administration directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ gpu_home }}/.cache/steelbloom/qwen4-kv"
+        - "{{ qwen_q4_cache }}"
+        - "{{ gpu_home }}/.local/state/steelbloom/gpu"
+
+    - name: Register the alternate inference profile when its weights are installed
+      ansible.builtin.copy:
+        dest: "{{ gpu_home }}/.local/state/steelbloom/gpu/chat-profiles.json"
+        mode: "0600"
+        content: |
+          {
+            "qwen4-35b-a3b-gsq-q4": {
+              "weights": [
+                {{ (qwen_q4_models + '/' + qwen_q4_stem + '-00001-of-00002.gguf') | to_json }},
+                {{ (qwen_q4_models + '/' + qwen_q4_stem + '-00002-of-00002.gguf') | to_json }}
+              ],
+              "kv_disk": {{ qwen_q4_cache | to_json }}
+            }
+          }
+
+    - name: Configure the tested render workflows for short chat windows
+      ansible.builtin.copy:
+        dest: "{{ gpu_home }}/.local/state/steelbloom/gpu/interactive-windows.env"
+        mode: "0600"
+        content: |
+          STEELBLOOM_AUTO_WINDOW_MODELS={{ gpu_auto_window_models | default('') }}
+
+    - name: Generate a local Seppia administration key only once
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import os, secrets, sys, tempfile
+            path = sys.argv[1]
+            with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(path)) as key:
+                key.write(secrets.token_urlsafe(32) + chr(10))
+                key.flush()
+                try:
+                    os.link(key.name, path)
+                except FileExistsError:
+                    pass
+          - "{{ gpu_home }}/.local/state/steelbloom/gpu/seppia-admin.key"
+        creates: "{{ gpu_home }}/.local/state/steelbloom/gpu/seppia-admin.key"
+      no_log: true
+
+    - name: Create the immutable worker release directory
+      ansible.builtin.file:
+        path: "{{ gpu_release }}"
+        state: directory
+        mode: "0700"
+
+    - name: Install worker and workflow
+      ansible.builtin.copy:
+        src: "../server/gpu/{{ item }}"
+        dest: "{{ gpu_release }}/{{ item }}"
+        mode: "0600"
+      loop:
+        - worker.py
+        - model_api.py
+        - jobs_api.py
+        - estimates.py
+        - job_store.py
+        - runtime.py
+        - media_refs.py
+        - comfy_workflows.py
+        - power_drain.py
+        - side_queue.py
+        - comfy_checkpoint.py
+        - ming-image.json
+        - minimax-h3-image.json
+        - ltx-video.json
+        - ltx-image-to-video.json
+        - minimax-h3-video.json
+        - minimax-h3-video-fast.json
+        - workflows.json
+
+    - name: Validate the worker release against a copy of the current database
+      ansible.builtin.command:
+        chdir: "{{ gpu_release }}"
+        argv:
+          - /usr/bin/python3
+          - -B
+          - -c
+          - |
+            from contextlib import closing
+            from pathlib import Path
+            import sqlite3
+            import sys
+            from tempfile import TemporaryDirectory
+
+            import worker
+
+            source = Path(sys.argv[1]) / "jobs.sqlite3"
+            with TemporaryDirectory(prefix="steelbloom-preflight-") as temporary:
+                state = Path(temporary)
+                if source.is_file():
+                    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as live:
+                        with closing(sqlite3.connect(state / source.name)) as snapshot:
+                            live.backup(snapshot)
+                with closing(worker.job_store.connect(state)) as database:
+                    worker.job_store.enable_queue(database)
+                    worker.job_store.next_job(database)
+          - "{{ gpu_home }}/.local/state/steelbloom/gpu"
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Create the checkpoint installation directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0700"
+      loop:
+        - "{{ gpu_install }}/tools"
+        - "{{ gpu_bridge_release }}"
+        - "{{ gpu_units }}/steelbloom-comfyui.service.d"
+
+    - name: Install the pinned NVIDIA checkpoint utility
+      ansible.builtin.get_url:
+        url: "https://raw.githubusercontent.com/NVIDIA/cuda-checkpoint/{{ gpu_nvidia_revision }}/bin/x86_64_Linux/cuda-checkpoint"
+        checksum: "sha256:{{ gpu_nvidia_sha256 }}"
+        dest: "{{ gpu_install }}/tools/cuda-checkpoint"
+        mode: "0700"
+
+    - name: Install the versioned ComfyUI supervisor
+      ansible.builtin.copy:
+        src: ../server/gpu/comfy_checkpoint.py
+        dest: "{{ gpu_bridge_release }}/comfy_checkpoint.py"
+        mode: "0600"
+
+    - name: Check whether the ComfyUI service needs a new supervisor
+      ansible.builtin.template:
+        src: ../server/gpu/comfy-checkpoint.conf.j2
+        dest: "{{ gpu_units }}/steelbloom-comfyui.service.d/20-steelbloom-checkpoint.conf"
+        mode: "0644"
+      check_mode: true
+      register: gpu_comfy_update
+
+    - name: Verify that the render queue is empty before updating ComfyUI
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import json, pathlib, sqlite3, subprocess
+            from urllib.request import urlopen
+            db = pathlib.Path.home() / ".local/state/steelbloom/gpu/jobs.sqlite3"
+            if db.exists():
+                with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
+                    busy = connection.execute(
+                        "SELECT 1 FROM jobs WHERE state IN ('queued', 'starting', 'running', 'restoring')"
+                    ).fetchone()
+                    if busy:
+                        raise SystemExit("Wait for the Steelbloom GPU job to finish")
+            active = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "steelbloom-comfyui.service"]
+            ).returncode == 0
+            if active:
+                with urlopen("http://127.0.0.1:8188/queue", timeout=5) as response:
+                    queue = json.load(response)
+                if queue.get("queue_running") != [] or queue.get("queue_pending") != []:
+                    raise SystemExit("Wait for the ComfyUI queue to empty")
+      changed_when: false
+      when: gpu_comfy_update.changed and not ansible_check_mode
+
+    - name: Install the ComfyUI checkpoint service configuration
+      ansible.builtin.template:
+        src: ../server/gpu/comfy-checkpoint.conf.j2
+        dest: "{{ gpu_units }}/steelbloom-comfyui.service.d/20-steelbloom-checkpoint.conf"
+        mode: "0644"
+      register: gpu_comfy_config
+
+    - name: Start the supervisor when ComfyUI configuration changes
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.user_uid }}"
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+        name: steelbloom-comfyui.service
+        state: restarted
+      when: gpu_comfy_config.changed and not ansible_check_mode
+
+    - name: Install user units
+      ansible.builtin.copy:
+        src: "../server/gpu/{{ item }}"
+        dest: "{{ gpu_units }}/{{ item }}"
+        mode: "0644"
+      loop:
+        - steelbloom-gpu-worker.service
+        - steelbloom-qwen4-ista-long.service
+      register: gpu_unit_files
+
+    - name: Reload unit definitions when they change
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.user_uid }}"
+      ansible.builtin.systemd_service:
+        scope: user
+        daemon_reload: true
+      when: gpu_unit_files.changed
+
+    - name: Select the completed release
+      ansible.builtin.file:
+        src: "{{ gpu_release }}"
+        path: "{{ gpu_install }}/current"
+        state: link
+        force: "{{ ansible_check_mode }}"
+
+    - name: Enable the worker on the server
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts.user_uid }}"
+      ansible.builtin.systemd_service:
+        name: steelbloom-gpu-worker.service
+        scope: user
+        enabled: true
+        state: started
+      when: not ansible_check_mode

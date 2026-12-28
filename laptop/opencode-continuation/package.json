@@ -1,0 +1,5 @@
+{
+  "name": "steelbloom-continuation",
+  "type": "module",
+  "exports": {"./server": "./server.js"}
+}

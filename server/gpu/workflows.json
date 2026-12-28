@@ -1,0 +1,237 @@
+{
+  "image": {
+    "model": "ming-image",
+    "graph": "ming-image.json",
+    "estimate": {"size_node": "41"},
+    "timeout": 240,
+    "media_type": "image/png",
+    "suffix": ".png",
+    "output_node": "84",
+    "bindings": {
+      "prompt": [
+        [
+          "40",
+          "text"
+        ]
+      ],
+      "seed": [
+        [
+          "26",
+          "noise_seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "84",
+          "filename_prefix"
+        ]
+      ]
+    },
+    "backend": "comfyui"
+  },
+  "minimax_h3_image": {
+    "model": "minimax-h3-image",
+    "graph": "minimax-h3-image.json",
+    "estimate": {"size_node": "4"},
+    "timeout": 480,
+    "media_type": "image/png",
+    "suffix": ".png",
+    "output_node": "8",
+    "max_reference_images": 16,
+    "reference_inputs": {"node": "4", "input_prefix": "images.image_"},
+    "bindings": {
+      "prompt": [["4", "prompt"]],
+      "seed": [["6", "seed"]],
+      "filename_prefix": [["8", "filename_prefix"]]
+    },
+    "backend": "comfyui"
+  },
+  "video": {
+    "model": "ltx-video",
+    "graph": "ltx-video.json",
+    "estimate": {"size_node": "11", "size_scale": 2, "frames_node": "11"},
+    "timeout": 480,
+    "media_type": "video/mp4",
+    "suffix": ".mp4",
+    "output_node": "31",
+    "bindings": {
+      "prompt": [
+        [
+          "8",
+          "text"
+        ]
+      ],
+      "seed": [
+        [
+          "15",
+          "noise_seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "31",
+          "filename_prefix"
+        ]
+      ]
+    },
+    "backend": "comfyui"
+  },
+  "image_to_video": {
+    "model": "ltx-image-to-video",
+    "graph": "ltx-image-to-video.json",
+    "estimate": {"size_node": "2"},
+    "timeout": 480,
+    "media_type": "video/mp4",
+    "suffix": ".mp4",
+    "output_node": "31",
+    "reference": true,
+    "duration": {
+      "fps": 24,
+      "first_frame": 1,
+      "default": 10,
+      "min": 4,
+      "max": 12
+    },
+    "bindings": {
+      "prompt": [
+        [
+          "8",
+          "text"
+        ]
+      ],
+      "seed": [
+        [
+          "15",
+          "noise_seed"
+        ],
+        [
+          "25",
+          "noise_seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "31",
+          "filename_prefix"
+        ]
+      ],
+      "reference_image": [
+        [
+          "1",
+          "image"
+        ]
+      ],
+      "frames": [
+        [
+          "11",
+          "length"
+        ],
+        [
+          "12",
+          "frames_number"
+        ]
+      ]
+    },
+    "backend": "comfyui"
+  },
+  "minimax_h3_video": {
+    "model": "minimax-h3-video",
+    "graph": "minimax-h3-video.json",
+    "estimate": {"size_node": "6"},
+    "timeout": 900,
+    "media_type": "video/mp4",
+    "suffix": ".mp4",
+    "output_node": "16",
+    "reference": true,
+    "duration": {
+      "fps": 24,
+      "first_frame": 1,
+      "default": 10,
+      "min": 4,
+      "max": 12
+    },
+    "bindings": {
+      "prompt": [
+        [
+          "6",
+          "prompt"
+        ]
+      ],
+      "seed": [
+        [
+          "7",
+          "noise_seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "16",
+          "filename_prefix"
+        ]
+      ],
+      "reference_image": [
+        [
+          "1",
+          "image"
+        ]
+      ],
+      "frames": [
+        [
+          "6",
+          "length"
+        ]
+      ]
+    },
+    "backend": "comfyui"
+  },
+  "minimax_h3_video_fast": {
+    "model": "minimax-h3-video-fast",
+    "graph": "minimax-h3-video-fast.json",
+    "estimate": {"size_node": "6"},
+    "timeout": 600,
+    "media_type": "video/mp4",
+    "suffix": ".mp4",
+    "output_node": "16",
+    "reference": true,
+    "duration": {
+      "fps": 24,
+      "first_frame": 1,
+      "default": 10,
+      "min": 4,
+      "max": 12
+    },
+    "bindings": {
+      "prompt": [
+        [
+          "6",
+          "prompt"
+        ]
+      ],
+      "seed": [
+        [
+          "7",
+          "noise_seed"
+        ]
+      ],
+      "filename_prefix": [
+        [
+          "16",
+          "filename_prefix"
+        ]
+      ],
+      "reference_image": [
+        [
+          "1",
+          "image"
+        ]
+      ],
+      "frames": [
+        [
+          "6",
+          "length"
+        ]
+      ]
+    },
+    "backend": "comfyui"
+  }
+}

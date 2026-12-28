@@ -1,0 +1,12 @@
+[Unit]
+Description=Steelbloom GPU job worker
+
+[Service]
+EnvironmentFile=-%h/.local/state/steelbloom/gpu/interactive-windows.env
+ExecStart=/usr/bin/python3 %h/.local/lib/steelbloom/gpu/current/worker.py run
+UMask=0077
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

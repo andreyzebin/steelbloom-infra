@@ -1,0 +1,6 @@
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 {{ gpu_bridge_release }}/comfy_checkpoint.py serve -- %h/comfyui/.venv/bin/python main.py --listen 127.0.0.1 --port 8188
+Environment=STEELBLOOM_CUDA_CHECKPOINT=%h/.local/lib/steelbloom/gpu/tools/cuda-checkpoint
+KillMode=mixed
+TimeoutStopSec=120s

@@ -1,0 +1,14 @@
+[Unit]
+Description=Steelbloom local operator power API
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/steelbloom/power.env
+ExecStart=/usr/bin/python3 %h/repos/steelbloom-infra/laptop/power_api.py
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
