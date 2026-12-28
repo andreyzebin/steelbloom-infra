@@ -172,36 +172,6 @@ async def download_artifact(request_id: str, index: int = 0) -> dict[str, object
     return {"path": path, "index": index, "media_type": media_type}
 
 
-# Keep old MCP clients working while new callers use the catalog.
-image_job_status = mcp.tool(name="image_job_status", annotations=READ_ONLY)(job_status)
-cancel_media_job = mcp.tool(name="cancel_media_job", annotations=CANCEL)(cancel_job)
-wait_media_job = mcp.tool(name="wait_media_job", annotations=READ_ONLY)(wait_job)
-
-
-@mcp.tool(annotations=REGISTER)
-async def generate_image(prompt: str, request_id: str) -> dict[str, object]:
-    """Register a text-to-image job with the Ming Image profile."""
-    return await submit_job("ming-image", {"prompt": prompt}, request_id)
-
-
-@mcp.tool(annotations=REGISTER)
-async def generate_video(prompt: str, request_id: str) -> dict[str, object]:
-    """Register a text-to-video job with the LTX Video profile."""
-    return await submit_job("ltx-video", {"prompt": prompt}, request_id)
-
-
-@mcp.tool()
-async def download_image(request_id: str) -> dict[str, object]:
-    """Download the first PNG using the legacy images directory."""
-    return {"path": await asyncio.to_thread(download, request_id, 0, "image/png", "images")}
-
-
-@mcp.tool()
-async def download_video(request_id: str) -> dict[str, object]:
-    """Download the first MP4 using the legacy videos directory."""
-    return {"path": await asyncio.to_thread(download, request_id, 0, "video/mp4", "videos")}
-
-
 # Use local extensions for passive formats. Never follow a remote filename or href.
 SUFFIXES = {
     "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",

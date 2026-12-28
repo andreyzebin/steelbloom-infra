@@ -20,10 +20,7 @@
           lookup('ansible.builtin.file', gpu_assets_dir + '/power_drain.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/side_queue.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/comfy_checkpoint.py') +
-          lookup('ansible.builtin.file', gpu_assets_dir + '/ming-image.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-image.json') +
-          lookup('ansible.builtin.file', gpu_assets_dir + '/ltx-video.json') +
-          lookup('ansible.builtin.file', gpu_assets_dir + '/ltx-image-to-video.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-fast.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-turbo.json') +
@@ -214,10 +211,7 @@
         - power_drain.py
         - side_queue.py
         - comfy_checkpoint.py
-        - ming-image.json
         - minimax-h3-image.json
-        - ltx-video.json
-        - ltx-image-to-video.json
         - minimax-h3-video.json
         - minimax-h3-video-fast.json
         - minimax-h3-video-turbo.json

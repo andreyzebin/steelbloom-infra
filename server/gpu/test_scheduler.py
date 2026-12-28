@@ -23,7 +23,7 @@ import side_queue
 import worker
 
 JOBS = "/api/v1/jobs"
-PAYLOAD = {"model": "ming-image", "input": {"prompt": "A turquoise circle on a cream background"}}
+PAYLOAD = {"model": "qwen-image", "input": {"prompt": "A turquoise circle on a cream background"}}
 
 
 class SchedulerTest(unittest.TestCase):
@@ -104,12 +104,15 @@ class SchedulerTest(unittest.TestCase):
 
     def test_status_uses_render_duration_before_chat_recovery(self):
         self.create_render("measured")
+        profile = job_store.WORKFLOWS["qwen_image"]
+        graph, _ = estimates.graph_metadata(profile["graph"])
+        node = graph[profile["estimate"]["size_node"]]["inputs"]
         with closing(self.connect()) as db:
             measured = job_store.get_job(db, "measured")
             with db:
                 db.execute("UPDATE renders SET deadline=? WHERE job_id='measured'", (100 + measured["timeout"],))
-                estimates.record(db, measured, job_store.WORKFLOWS["image"], 142)
-            output = json.dumps([{"metadata": {"width": 1280, "height": 720}}])
+                estimates.record(db, measured, profile, 142)
+            output = json.dumps([{"metadata": {"width": node["width"], "height": node["height"]}}])
             job_store.update(db, "measured", state="succeeded", output=output)
         self.create_render("active")
         status = self.http("GET", "/api/v1/status")[2]
@@ -243,7 +246,7 @@ class SchedulerTest(unittest.TestCase):
         url = "data:image/png;base64," + base64.b64encode(raw).decode()
         ref = media_refs.parse_inline_image(url)[0]
         request = {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]}
-        payload = {"model": "ltx-image-to-video", "input": {"prompt": "Camera pans", "reference_id": ref}}
+        payload = {"model": "minimax-h3-video", "input": {"prompt": "Camera pans", "reference_id": ref}}
         self.assertEqual(self.submit("anchor", payload)[2]["code"], "image_reference_missing")
         with closing(self.connect()) as db:
             annotated = media_refs.attach_references(db, json.dumps(request).encode())
@@ -254,7 +257,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(self.submit("anchor", changed)[2]["code"], "idempotency_conflict")
         with closing(self.connect()) as db, patch.object(Path, "home", return_value=self.path):
             profile = job_store.WORKFLOWS[job_store.MODELS[payload["model"]]]
-            graph = comfy_workflows.build(db, job_store.get_job(db, "anchor"), "image_to_video", profile)
+            graph = comfy_workflows.build(db, job_store.get_job(db, "anchor"), "minimax_h3_video", profile)
             node, field = profile["bindings"]["frames"][0]
             duration = profile["duration"]
             self.assertEqual(graph[node]["inputs"][field], duration["default"] * duration["fps"] + duration["first_frame"])
@@ -359,7 +362,7 @@ class SchedulerTest(unittest.TestCase):
             job_store.cancel(db, "waited")
         self.assertEqual(self.http("GET", JOBS + "/waited?wait=90")[2]["state"], "cancelled")
         with closing(self.connect()) as reopened:
-            row, created = job_store.submit(reopened, "waited", "image", PAYLOAD["input"]["prompt"], None, 240)
+            row, created = job_store.submit(reopened, "waited", "qwen_image", PAYLOAD["input"]["prompt"], None, 240)
             self.assertFalse(created)
             self.assertEqual(job_store.state_of(reopened, row), "cancelled")
 

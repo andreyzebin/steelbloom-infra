@@ -36,10 +36,13 @@
 
 | Файл | Размер | Статус |
 |------|--------|--------|
-| `minimax_h3_fl2va_pruned-Q4_K_M.gguf` | 11.4 GB | ✅ |
-| `Sakura-MiniMax-H3-TextEncoder-Uncensored-Q4_K_M.gguf` | 14 GB | 🟡 качается |
+| `minimax_h3_fl2va_pruned-Q4_K_M.gguf` | 11 420 663 904 | ✅ скачан, не подключён |
+| `Sakura-MiniMax-H3-TextEncoder-Uncensored-Q4_K_M.gguf` | 15 084 123 104 | ✅ скачан, не подключён |
 
-**Примечание:** GGUF формат, требует ComfyUI-GGUF. Text encoder от webmp3/Sakura.
+**Примечание:** лежит вне `app/models/`, поэтому планировщик его не видит — ни одного
+прогона не было. Чтобы завести, нужны symlink в `diffusion_models/` и `text_encoders/`
+и отдельный профиль: графы `minimax-h3-video*` указывают на официальные Comfy-Org веса
+(`fl2va_pruned-Q8_0`, 21 GB), а не на эти. Text encoder — от webmp3/Sakura.
 
 ---
 
@@ -87,27 +90,18 @@
 
 ---
 
-### 6. LTX 2.5 (уже стояла)
+### 6. LTX 2.5 — удалена 2026-12-28
 
-**Зачем:** Видео-модель. Профили: `ltx-video`, `ltx-image-to-video`.
-**Где:** `~/comfyui/app/models/diffusion_models/`
-
-| Файл | Размер |
-|------|--------|
-| `ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors` | 21 GB |
-| `gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors` (text encoder) | 15 GB |
+Профили `ltx-video` и `ltx-image-to-video` убраны вместе с весами: два профиля на 36 GB,
+ни одного прогона за всё время. Текст-в-видео больше недоступен — оставшиеся видео-профили
+анимируют поданный кадр.
 
 ---
 
-### 7. Ming Image 0.2 (уже стояла)
+### 7. Ming Image 0.2 — удалена 2026-12-28
 
-**Зачем:** Изображения. Профиль: `ming-image`.
-**Где:** `~/comfyui/app/models/diffusion_models/`
-
-| Файл | Размер |
-|------|--------|
-| `ming_image_0.2_design_int8_convrot.safetensors` | 5.8 GB |
-| `ming_image_0.2_ling_mini_2.0_w4a8.safetensors` | 12 GB |
+Профиль `ming-image` убран вместе с весами (~16 GB). Design-модель под UI и плакаты,
+задачи не закрывала.
 
 ---
 

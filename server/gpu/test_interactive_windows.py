@@ -36,13 +36,13 @@ class InteractiveWindowTest(unittest.TestCase):
     def setUp(self):
         self.state = Path(self.enterContext(TemporaryDirectory()))
         self.clock = Clock()
-        self.enterContext(patch.dict(os.environ, STEELBLOOM_AUTO_WINDOW_MODELS="ming-image",
+        self.enterContext(patch.dict(os.environ, STEELBLOOM_AUTO_WINDOW_MODELS="qwen-image",
                                      STEELBLOOM_AUTO_WINDOW_PROFILES=CHAT_MODEL))
         self.enterContext(patch.object(worker, "STATE", self.state))
         for module in (job_store, side_queue, worker):
             self.enterContext(patch.object(module, "time", self.clock))
         self.db = self.enterContext(closing(job_store.connect(self.state)))
-        job_store.submit(self.db, "render", "image", "fixture", 7, 240)
+        job_store.submit(self.db, "render", "qwen_image", "fixture", 7, 240)
         job_store.update(self.db, "render", state="running", prompt_id="prompt")
         with self.db:
             self.db.execute("INSERT INTO renders VALUES ('render',42,84,340,NULL)")
@@ -79,7 +79,8 @@ class InteractiveWindowTest(unittest.TestCase):
             return {"queue_running": [], "queue_pending": [], name: [[0, "prompt"]]}
         if url == worker.COMFY_URL + "/history/prompt":
             if self.events or self.clock.now >= 200:
-                return {"prompt": {"status": {"status_str": "success"}, "outputs": {"84": {"images": ["ok"]}}}}
+                node = job_store.WORKFLOWS["qwen_image"]["output_node"]
+                return {"prompt": {"status": {"status_str": "success"}, "outputs": {node: {"images": ["ok"]}}}}
             return {}
         self.assertEqual(url, worker.QWEN_URL + "/health")
         self.assertTrue(self.chat_running)
@@ -179,7 +180,7 @@ class InteractiveWindowTest(unittest.TestCase):
     def test_unmeasured_models_and_profiles_default_to_off(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(self.enqueue())
-            os.environ["STEELBLOOM_AUTO_WINDOW_MODELS"] = "ltx-video, ming-image"
+            os.environ["STEELBLOOM_AUTO_WINDOW_MODELS"] = "minimax-h3-video, qwen-image"
             self.assertIsNone(side_queue.enqueue(self.db, "render", "other", auto=True, profile="fixture-q4"))
             with self.db:
                 self.db.execute("UPDATE job_media SET kind='minimax_h3_image'")

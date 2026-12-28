@@ -85,7 +85,7 @@ curl -fsS http://127.0.0.1:18198/api/v1/models
 curl -fsS http://127.0.0.1:18198/api/v1/jobs \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: image-demo-01' \
-  -d '{"model":"ming-image","input":{"prompt":"A ceramic cup on a white table in daylight"}}'
+  -d '{"model":"qwen-image","input":{"prompt":"A ceramic cup on a white table in daylight"}}'
 curl -fsS 'http://127.0.0.1:18198/api/v1/jobs/image-demo-01?wait=25'
 ```
 

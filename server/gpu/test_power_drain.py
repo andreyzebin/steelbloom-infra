@@ -61,7 +61,7 @@ class PowerDrainTest(unittest.TestCase):
         return conn
 
     def submit(self, db):
-        return job_store.submit(db, "legacy", "image", "test", None, 60, legacy=True)
+        return job_store.submit(db, "legacy", "qwen_image", "test", None, 60, legacy=True)
 
     def test_private_socket_denies_other_uid_and_old_boot(self):
         self.assertEqual(gate.SOCKET.stat().st_mode & 0o777, 0o660)
@@ -152,7 +152,7 @@ class PowerDrainTest(unittest.TestCase):
                 with closing(self.connect()) as db:
                     start.wait(timeout=2)
                     try:
-                        return job_store.submit(db, str(i), "image", "test", None, 60, legacy=True)[1]
+                        return job_store.submit(db, str(i), "qwen_image", "test", None, 60, legacy=True)[1]
                     except job_store.Draining:
                         return False
             with ThreadPoolExecutor(max_workers=1) as pool:
@@ -207,7 +207,7 @@ class PowerDrainTest(unittest.TestCase):
                             "VALUES ('old-cli','x',1,10,'queued',0,0)")
         self.assertEqual(http("/api/v1/health")[1], {"status": "ok", "ready": False, "draining": True})
         self.assertFalse(http("/api/v1/status")[1]["ready"])
-        data = {"model": "ming-image", "input": {"prompt": "test"}}
+        data = {"model": "qwen-image", "input": {"prompt": "test"}}
         headers = {"Idempotency-Key": "http"}
         self.assertEqual(http("/api/v1/jobs", data, **headers)[1]["code"], "power_draining")
         self.assertEqual(http("/v1/chat/completions", {})[1]["error"]["code"], "power_draining")

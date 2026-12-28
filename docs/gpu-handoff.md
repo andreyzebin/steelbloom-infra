@@ -46,7 +46,7 @@ OpenCode использует `run_job` и `submit_job` для всех новы
 ```sh
 curl -sS http://127.0.0.1:18198/api/v1/jobs \
   -H 'Content-Type: application/json' -H 'Idempotency-Key: landscape-01' \
-  --data '{"model":"ming-image","input":{"prompt":"A watercolor of the Baltic coast"}}'
+  --data '{"model":"qwen-image","input":{"prompt":"A watercolor of the Baltic coast"}}'
 ```
 
 Состояния задания `queued`, `starting`, `running`, `restoring`, `succeeded`, `failed`, `cancelled`. У задачи может быть доступен артефакт, пока GPU ещё возвращается из `restoring`. Повтор запроса с тем же ключом и параметрами возвращает `200` и текущее состояние. Ключ с другими параметрами даёт `409`, заполненная очередь даёт `429` с `Retry-After`. Указанный seed входит в параметры повтора. [Google AIP-155](https://google.aip.dev/155)
