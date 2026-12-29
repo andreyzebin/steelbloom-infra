@@ -136,9 +136,9 @@ abliterated текстовый энкодер. Помечен `status: experimen
 | `qwen4-35b-a3b-gsq-q4` | Seppia | 1 048 576 | 262 144 | Qwen4 GSQ‑RCO Q4_K_S, основной профиль ноутбука |
 | `muse-glimmer-30b-iq3xxs` | NInfer | 262 144 | 131 072 | Glimmer IQ3_XXS |
 | `muse-glimmer-30b-iq3xxs-openuncensored` | NInfer | 262 144 | 131 072 | Glimmer IQ3_XXS с адаптером 7,79 МБ |
-| `mistral-nano-95b-stq3bit` | NInfer | 262 144 | 131 072 | Mistral 5 Nano OrbitQuant STQ 3-bit, эксперты в RAM |
-| `mistral-nano-95b-mxfp4` | NInfer | 262 144 | 131 072 | Mistral 5 Nano MXFP4, эксперты в RAM |
-| `mistral-nano-95b-mxfp4-openuncensored` | NInfer | 262 144 | 131 072 | Mistral MXFP4 с адаптером 1,85 МБ, эксперты в RAM |
+| `mistral-nano-95b-stq3bit` | NInfer | 524 288 | 262 144 | Mistral 5 Nano OrbitQuant STQ 3-bit, эксперты в RAM |
+| `mistral-nano-95b-mxfp4` | NInfer | 524 288 | 262 144 | Mistral 5 Nano MXFP4, эксперты в RAM |
+| `mistral-nano-95b-mxfp4-openuncensored` | NInfer | 524 288 | 262 144 | Mistral MXFP4 с адаптером 1,85 МБ, эксперты в RAM |
 
 Порог OpenCode задаёт момент автоматической сводки истории. Он учитывает инструкции, схемы инструментов и сообщения. [Выбор окна и порога](gpu-handoff.md#выбор-окна-и-порога)
 

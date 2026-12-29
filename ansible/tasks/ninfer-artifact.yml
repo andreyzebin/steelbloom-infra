@@ -25,7 +25,12 @@
           echo downloaded
         fi
         test "$(stat -c %s "$file")" = "$length"
-        printf '%s  %s\n' "$digest" "$file" | sha256sum --strict --check
+        checksum=$(sha256sum -- "$file")
+        actual=${checksum%% *}
+        if [[ "$actual" != "$digest" ]]; then
+          printf 'SHA-256 mismatch for %s: expected %s, got %s\n' "$file" "$digest" "$actual" >&2
+          exit 1
+        fi
       - --
       - "{{ ninfer_artifact.url }}"
       - "{{ ninfer_artifact.dest }}"
