@@ -1,7 +1,7 @@
-# Модели на сервере Steelbloom (10.42.0.51)
+# Модели на сервере Steelbloom
 
 Все скачанные модели с пояснениями: зачем, откуда, где лежат.
-Обновлено: 2026-12-28
+Обновлено 29 декабря 2026.
 
 ## Активные модели
 
@@ -128,10 +128,21 @@ abliterated текстовый энкодер. Помечен `status: experimen
 
 ---
 
-### 9. Qwen4 35B A3B (чат-модель Steelbloom)
+## Чатовые профили
 
-**Зачем:** Основная чат-модель планировщика (мультимодальная, vision).
-**Где:** `~/llm-eval/qwen4/ista/models/`
+| ID профиля | Движок | Окно | Веса |
+|---|---|---:|---|
+| `qwen4-35b-a3b` | Seppia | 1 048 576 | Qwen4 GSQ‑RCO IQ3_XXS |
+| `qwen4-35b-a3b-gsq-q4` | Seppia | 1 048 576 | Qwen4 GSQ‑RCO Q4_K_S, основной профиль ноутбука |
+| `muse-glimmer-30b-iq3xxs` | NInfer | 131 072 | Glimmer IQ3_XXS |
+| `muse-glimmer-30b-iq3xxs-openuncensored` | NInfer | 131 072 | Glimmer IQ3_XXS с адаптером 7,79 МБ |
+| `mistral-nano-95b-stq3bit` | NInfer | 131 072 | Mistral 5 Nano OrbitQuant STQ 3-bit, эксперты в RAM |
+| `mistral-nano-95b-mxfp4` | NInfer | 131 072 | Mistral 5 Nano MXFP4, эксперты в RAM |
+| `mistral-nano-95b-mxfp4-openuncensored` | NInfer | 131 072 | Mistral MXFP4 с адаптером 1,85 МБ, эксперты в RAM |
+
+Все семь профилей проверены на чтении PNG-вложения через шлюз. Оба Qwen, оба Glimmer и Mistral MXFP4 OpenUncensored отдельно проверены с вложением из OpenCode. Профили с адаптером используют те же файлы базовых весов. [Проверка зрения и адаптеров](scheduler-integration.md#open-code-catalog)
+
+Ревизии, размер и SHA‑256 весов NInfer перечислены в [каталоге Ansible](../ansible/vars/ninfer.yml). Профиль `deepseek-v4.1-flash-iq1m` описан там же и пока отсутствует в живом каталоге установки. Основной файл проверен, таблица Engram не прошла SHA‑256, восстановление на паузе.
 
 ---
 
@@ -166,12 +177,4 @@ abliterated текстовый энкодер. Помечен `status: experimen
 
 ## Как пользоваться
 
-Все модели раскатаются через планировщик Steelbloom (MCP `steelbloom` или HTTP `:18198`).
-Профили: `~/repos/steelbloom-infra/server/gpu/workflows.json`.
-
-После добавления новой модели:
-1. Скачать в соответствующую папку
-2. Создать симлинк в `~/comfyui/app/models/<type>/`
-3. Добавить workflow JSON в `server/gpu/`
-4. Зарегистрировать профиль в `workflows.json`
-5. Задеплоить: `ansible-gpu.yml`
+Рабочий каталог чата показывает `GET /v1/models`. Каталог задач и действий показывает `GET /api/v1/models`. Оба доступны через шлюз планировщика на локальном порту 18198. Для чата используй OpenAI-совместимый API, для задач и действий — MCP `steelbloom` или HTTP API. Добавление профиля, проверка и раскатка описаны в [руководстве по интеграции](scheduler-integration.md).

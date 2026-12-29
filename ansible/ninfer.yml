@@ -5,7 +5,7 @@
   vars_files:
     - vars/ninfer.yml
   vars:
-    ninfer_selected: [muse-glimmer-30b-iq3xxs]
+    ninfer_selected: [muse-glimmer-30b-iq3xxs, muse-glimmer-30b-iq3xxs-openuncensored]
     ninfer_dexter: false
     ninfer_state: "{{ ansible_facts.user_dir }}/.local/state/steelbloom/gpu"
     ninfer_models_dir: "{{ ansible_facts.user_dir }}/models"
@@ -51,8 +51,11 @@
     - name: Verify model artifacts before publishing them
       ansible.builtin.include_tasks: tasks/ninfer-artifact.yml
       loop: >-
-        {{ (ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected)
-            | map(attribute='value.files') | flatten)
+        {{ ((ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected)
+             | map(attribute='value.files') | flatten)
+            + (ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected)
+               | selectattr('value.adapter', 'defined') | map(attribute='value.adapter') | list))
+           | unique
            + ([ninfer_dexter_model] if ninfer_dexter | bool else []) }}
       loop_control:
         loop_var: model_file
@@ -80,7 +83,9 @@
               'max_context': selected.value.max_context,
               'vision': selected.value.vision | default(false)}
              | combine({'expert_residency': selected.value.expert_residency}
-                       if selected.value.expert_residency is defined else {})}) }}
+                       if selected.value.expert_residency is defined else {})
+             | combine({'adapter': ninfer_models_dir + '/' + selected.value.adapter.path}
+                       if selected.value.adapter is defined else {})}) }}
       loop: "{{ ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected) | list }}"
       loop_control:
         loop_var: selected

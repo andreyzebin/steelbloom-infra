@@ -119,6 +119,19 @@ class ChatRuntimeTest(unittest.TestCase):
             self.assertTrue(status["ready"])
             self.assertFalse(status["idle"])
 
+    def test_adapter_profile_requires_file_and_clears_on_switch(self):
+        adapter = self.state / "adapter with spaces.gguf"
+        self.extra.write_text(json.dumps({
+            "base": self.ninfer,
+            "with-adapter": {**self.ninfer, "adapter": str(adapter)},
+        }))
+        self.assertNotIn("with-adapter", runtime.chat_profiles(self.state))
+        adapter.touch()
+        runtime.select_chat(self.state, "with-adapter")
+        self.assertIn(f'STEELBLOOM_NINFER_ADAPTER="{adapter}"', runtime.chat_settings(self.state))
+        runtime.select_chat(self.state, "base")
+        self.assertNotIn("STEELBLOOM_NINFER_ADAPTER", runtime.chat_settings(self.state))
+
     def test_roundtrip_drains_and_parks_only_seppia(self):
         worker.switch_chat_profile("ninfer-test")
         self.admitted = 1

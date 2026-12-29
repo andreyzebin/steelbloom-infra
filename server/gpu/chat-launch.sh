@@ -24,6 +24,9 @@ case "${STEELBLOOM_ENGINE:-seppia}" in
     if [[ -n ${STEELBLOOM_NINFER_ENGRAM:-} ]]; then
       args+=(--ngram-table "$STEELBLOOM_NINFER_ENGRAM")
     fi
+    if [[ -n ${STEELBLOOM_NINFER_ADAPTER:-} ]]; then
+      args+=(--lora "$STEELBLOOM_NINFER_ADAPTER")
+    fi
     if [[ ${STEELBLOOM_NINFER_VISION:-0} == 1 ]]; then
       args+=(--vision)
     fi

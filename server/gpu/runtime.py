@@ -29,6 +29,10 @@ def installed(profile, engine):
         return bool(profile.get("kv_disk"))
     if not isinstance(profile.get("engine_home"), str) or not profile["engine_home"]:
         return False
+    if "adapter" in profile:
+        adapter = profile["adapter"]
+        if not isinstance(adapter, str) or not Path(adapter).is_file():
+            return False
     binary = Path(profile["engine_home"]) / "ninfer-serve"
     return (len(weights) <= 2 and binary.is_file() and os.access(binary, os.X_OK)
             and type(profile.get("max_context")) is int and profile["max_context"] > 0
@@ -117,6 +121,8 @@ def select_chat(state, name):
         values["STEELBLOOM_NINFER_VISION"] = int(profile.get("vision", False))
         if len(weights) == 2:
             values["STEELBLOOM_NINFER_ENGRAM"] = weights[1]
+        if "adapter" in profile:
+            values["STEELBLOOM_NINFER_ADAPTER"] = profile["adapter"]
         if profile.get("expert_residency"):
             values["STEELBLOOM_NINFER_EXPERT_RESIDENCY"] = profile["expert_residency"]
     else:
@@ -132,7 +138,7 @@ def select_chat(state, name):
         if any(c in value for c in ("\r", "\n", "\0")):
             raise RuntimeError(f"Invalid value in chat profile for {key}")
         if key in ("STEELBLOOM_WEIGHTS", "STEELBLOOM_ENGINE_HOME", "STEELBLOOM_KV_DISK",
-                   "STEELBLOOM_NINFER_ENGRAM", "STEELBLOOM_VRAM_BUDGET"):
+                   "STEELBLOOM_NINFER_ENGRAM", "STEELBLOOM_NINFER_ADAPTER", "STEELBLOOM_VRAM_BUDGET"):
             value = json.dumps(value, ensure_ascii=False)
         lines.append(f"{key}={value}\n")
     write_chat_settings(state, "".join(lines))

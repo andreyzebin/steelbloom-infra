@@ -6,10 +6,10 @@ Steelbloom превращает Linux-машину с одной NVIDIA GPU в �
 
 | Компонент | Назначение |
 |---|---|
-| OpenAI-совместимый шлюз | `/v1/models`, `/v1/chat/completions` и `/v1/responses` для локального Seppia |
+| OpenAI-совместимый шлюз | `/v1/models`, `/v1/chat/completions` и `/v1/responses` для локальных Seppia и NInfer |
 | Планировщик | Очередь в SQLite, идемпотентная отправка задач, отмена, статус и скачивание результатов |
-| GPU | Чат и ComfyUI работают по очереди. При смене нагрузки планировщик сохраняет KV-кэш чата и освобождает GPU |
-| Генерация | Ming Image, MiniMax H3 Image, LTX 2.5 и MiniMax H3 Video. Каталог публикует схемы входных параметров, включая референсы |
+| GPU | Чат и ComfyUI работают по очереди. Планировщик освобождает GPU при смене нагрузки и умеет сохранять KV-кэш профилей Seppia |
+| Генерация | Qwen Image, MiniMax H3 Image и MiniMax H3 Video. Каталог публикует схемы входных параметров, включая референсы |
 | OpenCode | MCP для задач, TUI-индикатор прогресса и префилла, отмена рендера, доставка результата в исходную сессию |
 | Развёртывание | Ansible собирает каталог релиза, проверяет копию базы и переключает worker после текущей работы |
 
@@ -17,9 +17,9 @@ Steelbloom превращает Linux-машину с одной NVIDIA GPU в �
 flowchart LR
     Client["OpenCode / CLI / SDK"] -->|SSH-туннель| Gateway["Steelbloom API"]
     Gateway --> Queue["Планировщик и SQLite"]
-    Queue --> Seppia["Seppia / Qwen 4"]
+    Queue --> Chat["Seppia / NInfer"]
     Queue --> Comfy["ComfyUI / медиа"]
-    Seppia --> GPU["Одна NVIDIA GPU"]
+    Chat --> GPU["Одна NVIDIA GPU"]
     Comfy --> GPU
 ```
 
@@ -93,7 +93,9 @@ curl -fsS 'http://127.0.0.1:18198/api/v1/jobs/image-demo-01?wait=25'
 
 ## OpenCode
 
-Подключи OpenAI-совместимый провайдер к `http://127.0.0.1:18198/v1`. Для OpenCode 2 пакет провайдера — `@opencode/ai/providers/openai-compatible`. Объяви в `providers.steelbloom.models` модели, которые видны в `GET /v1/models` на шлюзе. Для Glimmer это `muse-glimmer-30b-iq3xxs`. После правки выполни `opencode reload` и проверь `opencode models`. Параметры модели и проверка плагина описаны в [руководстве по интеграции](docs/scheduler-integration.md#open-code-catalog). Если провайдер требует ключ, передай локальную строку через переменную окружения. Она служит параметром клиента, доступ к серверу даёт SSH.
+Подключи OpenAI-совместимый провайдер к `http://127.0.0.1:18198/v1`. Для OpenCode 2 пакет провайдера — `@opencode/ai/providers/openai-compatible`. Объяви в `providers.steelbloom.models` модели из `GET /v1/models` на шлюзе. Для меню только с локальными моделями добавь правила `provider.use` из руководства. После правки выполни `opencode reload` или переоткрой отдельный процесс OpenCode, затем проверь `opencode models`. Если провайдер требует ключ, передай локальную строку через переменную окружения. Она служит параметром клиента, доступ к серверу даёт SSH. [Настройка OpenCode](docs/scheduler-integration.md#open-code-catalog)
+
+Проверенные чатовые семейства — Qwen4 через Seppia, Glimmer и Mistral Nano через NInfer. В каталоге есть отдельные профили Glimmer и Mistral MXFP4 с адаптерами OpenUncensored. Все семь проверенных профилей получают изображения. Задания генерации идут через MCP `steelbloom`. [Профили, окна и результаты проверок](docs/models-inventory.md#чатовые-профили)
 
 Для работы со скиллом `model-ops` запусти OpenCode в корне этого репозитория.
 
