@@ -97,6 +97,8 @@ curl -fsS 'http://127.0.0.1:18198/api/v1/jobs/image-demo-01?wait=25'
 
 Проверенные чатовые семейства — Qwen4 через Seppia, Glimmer и Mistral Nano через NInfer. В каталоге есть отдельные профили Glimmer и Mistral MXFP4 с адаптерами OpenUncensored. Все семь проверенных профилей получают изображения. Задания генерации идут через MCP `steelbloom`. [Профили, окна и результаты проверок](docs/models-inventory.md#чатовые-профили)
 
+Для Mistral и Glimmer автокомпакция OpenCode начинается около 128K при серверном окне 256K. Для обоих Qwen4 порог составляет 256K, а через API движок поддерживает окно 1M. Модель готовит заголовок и сводку в той же сессии. [Настройка клиента](docs/scheduler-integration.md#open-code-catalog) · [Обоснование порогов и замеры](docs/gpu-handoff.md#выбор-окна-и-порога)
+
 Для работы со скиллом `model-ops` запусти OpenCode в корне этого репозитория.
 
 ```bash
@@ -106,7 +108,7 @@ opencode /путь/к/steelbloom-infra
 | Что подключить | Где задать |
 |---|---|
 | MCP `laptop/gpu-mcp.py` | `opencode.json`, команда локального stdio-сервера `uv run --script /абсолютный/путь/laptop/gpu-mcp.py` |
-| Серверный плагин `laptop/opencode-continuation` | `opencode.json` → `plugins`. Параметры `apiUrl=http://127.0.0.1:18198/api/v1` и `providerID` текущего провайдера |
+| Серверный плагин `laptop/opencode-continuation` | `opencode.json` → `plugins`. Параметры `apiUrl=http://127.0.0.1:18198/api/v1` и `providerID` текущего провайдера. `compactionThinkingBudget=1024` ограничивает рассуждение NInfer при составлении сводки |
 | TUI-плагин `laptop/opencode-progress` | `cli.json` → `plugins`. Параметр `statusUrl=http://127.0.0.1:18198/api/v1/status` |
 
 В обоих списках плагинов `package` указывает на абсолютный путь к каталогу, параметры передаются в `options`. В `permissions` установи `ask` для `steelbloom_run_job`, `steelbloom_submit_job`, `steelbloom_cancel_job` и `steelbloom_retry_job`. После подключения плагинов открой OpenCode заново. Полный контракт описан в [документации планировщика](docs/gpu-handoff.md).

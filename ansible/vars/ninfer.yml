@@ -4,9 +4,9 @@ ninfer_package: ninfer-linux-x64-cuda13.4-sm75-80-86-89-120a-15140e1b8a10
 ninfer_archive_sha256: c85281b145a4f1e336a6d04191245c43578b73bd2f3bcf4acde50d0e9b35d2b2
 ninfer_archive_size: 697424134
 ninfer_home: "{{ ansible_facts.user_dir }}/tools/ninfer/{{ ninfer_package }}"
+ninfer_default_context: 262144
 ninfer_profiles:
   muse-glimmer-30b-iq3xxs: &glimmer_iq3
-    max_context: 131072
     vision: true
     files:
       - path: muse-glimmer/Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_XXS-ninferall-v4.ninfer
@@ -24,7 +24,6 @@ ninfer_profiles:
       sha256: 06ba1b19d70c6d3afce21bb65ae0e2541a29061a5ad643509c765cc2d5103b50
   mistral-nano-95b-stq3bit:
     expert_residency: host
-    max_context: 131072
     vision: true
     files:
       - path: mistral-nano/NemoChonk-Nano-95B-A7B-OrbitQuant-STQ-3bit-ninferall-v4.ninfer
@@ -34,7 +33,6 @@ ninfer_profiles:
         sha256: 820127b9659b2e8b061d3691c4457e4537bdba52026616c27af1fcf4d4203d32
   mistral-nano-95b-mxfp4: &mistral_nano_mxfp4
     expert_residency: host
-    max_context: 131072
     vision: true
     files:
       - path: mistral-nano/NemoChonk-Nano-95B-A7B-Preview-MXFP4-ninferall-v4.ninfer

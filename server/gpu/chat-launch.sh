@@ -7,7 +7,7 @@ case "${STEELBLOOM_ENGINE:-seppia}" in
     root="$HOME/llm-eval/qwen4/ista"
     exec "$STEELBLOOM_ENGINE_HOME/bin/seppia" serve "$STEELBLOOM_WEIGHTS" \
       --model-id "$STEELBLOOM_MODEL_ID" --host 127.0.0.1 --port 18098 \
-      --ctx 1048576 --quant kv=seal2,vision=int8 --vision dynamic \
+      --ctx "${STEELBLOOM_CHAT_MAX_CONTEXT:-1048576}" --quant kv=seal2,vision=int8 --vision dynamic \
       --vision-path "$root/models/mmproj-BF16.gguf" --kv-grow on --kv-host-budget 6gb \
       --kv-disk "$STEELBLOOM_KV_DISK" --kv-disk-budget 24gb \
       --admin-host 127.0.0.1 --admin-port 18099 \
@@ -29,6 +29,10 @@ case "${STEELBLOOM_ENGINE:-seppia}" in
     fi
     if [[ ${STEELBLOOM_NINFER_VISION:-0} == 1 ]]; then
       args+=(--vision)
+    fi
+    if [[ -n ${STEELBLOOM_NINFER_DISK_KV_GIB:-} ]]; then
+      args+=(--disk-kv-path "$CACHE_DIRECTORY" --disk-kv-gib "$STEELBLOOM_NINFER_DISK_KV_GIB"
+             --disk-kv-restore)
     fi
     exec "$STEELBLOOM_ENGINE_HOME/ninfer-serve" "$STEELBLOOM_WEIGHTS" "${args[@]}"
     ;;

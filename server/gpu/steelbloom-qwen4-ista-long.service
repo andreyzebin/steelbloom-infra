@@ -8,8 +8,11 @@ Environment=STEELBLOOM_ENGINE_HOME=%h/llm-eval/qwen4/ista/seppia
 Environment=STEELBLOOM_MODEL_ID=qwen4-35b-a3b
 Environment=STEELBLOOM_WEIGHTS=%h/llm-eval/qwen4/ista/models/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
 Environment=STEELBLOOM_KV_DISK=%h/.cache/steelbloom/qwen4-kv
+Environment=STEELBLOOM_NINFER_DISK_KV_GIB=8
 Environment=STEELBLOOM_VRAM_BUDGET=22gb
 EnvironmentFile=-%h/.local/state/steelbloom/gpu/chat-profile.env
 ExecStart=/usr/bin/bash %h/.local/lib/steelbloom/gpu/tools/chat-launch.sh
 UMask=0077
+CacheDirectory=steelbloom/ninfer-kv
+CacheDirectoryMode=0700
 TimeoutStopSec=25s

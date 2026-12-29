@@ -80,7 +80,7 @@
              {'engine': 'ninfer', 'engine_home': ninfer_home,
               'weights': selected.value.files | map(attribute='path')
                 | map('regex_replace', '^', ninfer_models_dir + '/') | list,
-              'max_context': selected.value.max_context,
+              'max_context': selected.value.max_context | default(ninfer_default_context),
               'vision': selected.value.vision | default(false)}
              | combine({'expert_residency': selected.value.expert_residency}
                        if selected.value.expert_residency is defined else {})

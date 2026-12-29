@@ -32,9 +32,13 @@ function jobResult(job) {
 export default Plugin.define({
   id: "steelbloom.continuation",
   async setup(ctx) {
-    const { apiUrl, providerID } = ctx.options
+    const { apiUrl, providerID, compactionThinkingBudget } = ctx.options
     if (typeof apiUrl !== "string" || typeof providerID !== "string") {
       throw new Error("Steelbloom continuation requires apiUrl and providerID")
+    }
+    if (compactionThinkingBudget !== undefined &&
+        (!Number.isSafeInteger(compactionThinkingBudget) || compactionThinkingBudget <= 0)) {
+      throw new Error("Steelbloom compactionThinkingBudget must be a positive integer")
     }
     const base = new URL(apiUrl)
     const endpoint = (path) => new URL(base.pathname.replace(/\/$/, "") + path, base)
@@ -256,6 +260,12 @@ export default Plugin.define({
       editor.add(tool("run_job"))
       editor.add(tool("submit_job"))
     })
+
+    if (compactionThinkingBudget !== undefined) {
+      await ctx.session.hook("compaction", (event) => {
+        event.options.thinking_budget = compactionThinkingBudget
+      }, { providerID })
+    }
 
     await ctx.session.hook("http.request", async (event) => {
       if (event.request.headers.has("X-Steelbloom-Interrupt")) return
