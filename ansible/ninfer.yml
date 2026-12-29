@@ -1,0 +1,107 @@
+---
+- name: Provision verified NInfer chat profiles
+  hosts: steelbloom
+  gather_facts: true
+  vars_files:
+    - vars/ninfer.yml
+  vars:
+    ninfer_selected: [muse-glimmer-30b-iq3xxs]
+    ninfer_state: "{{ ansible_facts.user_dir }}/.local/state/steelbloom/gpu"
+    ninfer_models_dir: "{{ ansible_facts.user_dir }}/models"
+  tasks:
+    - name: Validate requested profiles
+      ansible.builtin.assert:
+        that:
+          - ninfer_selected is sequence
+          - ninfer_selected is not string
+          - ninfer_selected | difference(ninfer_profiles.keys() | list) | length == 0
+          - ninfer_selected | length > 0
+
+    - name: Verify the pinned NInfer archive
+      ansible.builtin.include_tasks: tasks/ninfer-artifact.yml
+      vars:
+        ninfer_artifact:
+          url: "https://github.com/iamwavecut/ninfer-all/releases/download/{{ ninfer_version }}/{{ ninfer_package }}.tar.zst.001"
+          dest: "{{ ninfer_home }}.tar.zst.001"
+          size: "{{ ninfer_archive_size }}"
+          sha256: "{{ ninfer_archive_sha256 }}"
+
+    - name: Extract and validate the versioned runtime before publication
+      ansible.builtin.command:
+        creates: "{{ ninfer_home }}/ninfer-serve"
+        argv:
+          - /usr/bin/bash
+          - -c
+          - |
+            set -euo pipefail
+            target=$1 archive="$1.tar.zst.001"
+            stage=$(mktemp -d -- "$target.stage.XXXXXX")
+            trap 'rm -rf -- "$stage"' EXIT
+            tar --zstd -xf "$archive" -C "$stage"
+            package="$stage/${target##*/}"
+            (cd "$package" && sha256sum --check --quiet SHA256SUMS.txt && ./ninfer-serve --version)
+            mv -T -- "$package" "$target"
+          - --
+          - "{{ ninfer_home }}"
+
+    - name: Verify model artifacts before publishing them
+      ansible.builtin.include_tasks: tasks/ninfer-artifact.yml
+      loop: >-
+        {{ ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected)
+           | map(attribute='value.files') | flatten }}
+      loop_control:
+        loop_var: model_file
+        label: "{{ model_file.path }}"
+      vars:
+        ninfer_artifact:
+          url: "https://huggingface.co/{{ model_file.repo }}/resolve/{{ model_file.revision }}/{{ model_file.path | basename }}"
+          dest: "{{ ninfer_models_dir }}/{{ model_file.path }}"
+          size: "{{ model_file.size }}"
+          sha256: "{{ model_file.sha256 }}"
+
+    - name: Ensure the scheduler state directory exists
+      ansible.builtin.file:
+        path: "{{ ninfer_state }}"
+        state: directory
+        mode: "0700"
+
+    - name: Collect verified profile specifications
+      ansible.builtin.set_fact:
+        ninfer_verified: >-
+          {{ ninfer_verified | default({}) | combine({selected.key:
+             {'engine': 'ninfer', 'engine_home': ninfer_home,
+              'weights': selected.value.files | map(attribute='path')
+                | map('regex_replace', '^', ninfer_models_dir + '/') | list,
+              'max_context': selected.value.max_context,
+              'vision': selected.value.vision | default(false)}
+             | combine({'expert_residency': selected.value.expert_residency}
+                       if selected.value.expert_residency is defined else {})}) }}
+      loop: "{{ ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected) | list }}"
+      loop_control:
+        loop_var: selected
+        label: "{{ selected.key }}"
+
+    - name: Publish verified profiles atomically
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import fcntl, json, os, sys, tempfile
+            from pathlib import Path
+            path = Path(sys.argv[1])
+            with path.with_suffix(".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                previous = json.loads(path.read_text()) if path.exists() else {}
+                profiles = {**previous, **json.load(sys.stdin)}
+                if path.exists() and profiles == previous:
+                    raise SystemExit(0)
+                with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as handle:
+                    json.dump(profiles, handle, indent=2, sort_keys=True)
+                    handle.write("\n")
+                os.replace(handle.name, path)
+                print("updated")
+          - "{{ ninfer_state }}/ninfer-profiles.json"
+        stdin: "{{ ninfer_verified | to_json }}"
+      register: ninfer_publication
+      changed_when: ninfer_publication.stdout == "updated"

@@ -24,14 +24,15 @@ import side_queue
 import job_store
 import power_drain
 from job_store import FINAL, WORKFLOWS, get_job, media_kind, update
-from runtime import CHAT_UNIT as QWEN, CHAT_URL as QWEN_URL, CHAT_ADMIN_URL as QWEN_ADMIN_URL
-from runtime import select_chat, selected_chat
+from runtime import CHAT_ADMIN_URL, CHAT_UNIT, CHAT_URL, chat_health, chat_probe_path
+from runtime import chat_settings, select_chat, selected_profile, write_chat_settings
 
 HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("STEELBLOOM_GPU_STATE", "~/.local/state/steelbloom/gpu")).expanduser()
 COMFY = "steelbloom-comfyui.service"
 COMFY_URL = "http://127.0.0.1:8188"
 MIN_RENDER_BETWEEN_TURNS = 15
+NINFER_START_SECONDS = 150
 
 
 def connect():
@@ -99,22 +100,37 @@ def wait_for(probe, seconds, description):
     raise TimeoutError(description)
 
 
-def qwen_ready():
-    return request(QWEN_URL + "/health").get("ready") is True
+def chat_probe(profile):
+    model, engine = profile
+    payload = request(CHAT_URL + chat_probe_path(engine))
+    return chat_health(model, engine, payload)
 
 
-def qwen_idle():
-    health = request(QWEN_URL + "/health")
-    return health.get("ready") is True and health.get("running") == health.get("waiting") == 0
+def wait_chat_ready(seconds, description):
+    profile = selected_profile(STATE)
+
+    def ready():
+        if not active(CHAT_UNIT):
+            raise RuntimeError(f"Chat profile {profile[0]} exited during startup")
+        return chat_probe(profile)["ready"]
+
+    wait_for(ready, NINFER_START_SECONDS if profile[1] == "ninfer" else seconds, description)
 
 
-def park_qwen_cache():
+def chat_idle():
+    return chat_probe(selected_profile(STATE))["idle"]
+
+
+def park_chat_cache():
+    model, engine = selected_profile(STATE)
+    if engine != "seppia":
+        return None
     key = (STATE / "seppia-admin.key").read_text().strip()
     response = request(
-        QWEN_ADMIN_URL + "/admin/cache/park", {"model": selected_chat(STATE)},
+        CHAT_ADMIN_URL + "/admin/cache/park", {"model": model},
         timeout=75, extra_headers={"X-Admin-Key": key},
     )
-    if response.get("status") != "ok" or type(response.get("parked")) is not int:
+    if not isinstance(response, dict) or response.get("status") != "ok" or type(response.get("parked")) is not int:
         raise RuntimeError("Seppia did not acknowledge the KV checkpoint")
     return response["parked"]
 
@@ -126,43 +142,42 @@ def comfy_idle():
 
 def switch_chat_profile(requested):
     """Replace the managed chat process while the gateway owns the GPU lease."""
-    previous = selected_chat(STATE)
-    if previous == requested:
+    previous, _ = selected_profile(STATE)
+    was_running = active(CHAT_UNIT)
+    if previous == requested and was_running:
+        wait_chat_ready(70, f"Chat profile {requested} did not become ready")
         return
-    was_running = active(QWEN)
+    original = chat_settings(STATE)
     if was_running:
-        wait_for(qwen_idle, 15, "The current chat profile is still busy")
-        park_qwen_cache()
-
-    def profile_ready(name):
-        health = request(QWEN_URL + "/health")
-        return isinstance(health, dict) and health.get("ready") is True and health.get("model") == name
+        wait_for(chat_idle, 15, "The current chat profile is still busy")
+        park_chat_cache()
 
     selection_changed = False
     try:
         if was_running:
-            unit("stop", QWEN)
-        select_chat(STATE, requested)
-        selection_changed = True
-        unit("start", QWEN)
-        wait_for(lambda: profile_ready(requested), 70, f"Chat profile {requested} did not become ready")
+            unit("stop", CHAT_UNIT)
+        if previous != requested:
+            select_chat(STATE, requested)
+            selection_changed = True
+        unit("start", CHAT_UNIT)
+        wait_chat_ready(70, f"Chat profile {requested} did not become ready")
     except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
         try:
-            if selection_changed:
+            if selection_changed or previous == requested:
                 try:
-                    unit("stop", QWEN)
+                    unit("stop", CHAT_UNIT)
                 finally:
-                    select_chat(STATE, previous)
+                    write_chat_settings(STATE, original)
             if was_running:
-                unit("start", QWEN)
-                wait_for(lambda: profile_ready(previous), 70, "The previous chat profile did not recover")
+                unit("start", CHAT_UNIT)
+                wait_chat_ready(70, "The previous chat profile did not recover")
         except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired) as rollback:
             raise RuntimeError(f"Chat profile switch failed and rollback could not finish: {rollback}") from error
         raise RuntimeError(f"Could not load {requested}: {error}") from error
 
 
 def engines_idle():
-    return (not active(QWEN) or qwen_idle()) and (not active(COMFY) or comfy_idle())
+    return (not active(CHAT_UNIT) or chat_idle()) and (not active(COMFY) or comfy_idle())
 
 
 def render_record(db, job_id):
@@ -218,17 +233,17 @@ def resume_media(db, render):
     if state == "locked" and render["pause_phase"] != "checkpointed":
         raise MediaCheckpointError("ComfyUI is locked without a confirmed CUDA checkpoint")
     if state != "running":
-        if active(QWEN):
-            if render["side_chat_identity"] != unit_identity(QWEN):
+        if active(CHAT_UNIT):
+            if render["side_chat_identity"] != unit_identity(CHAT_UNIT):
                 raise MediaCheckpointError("The active chat runtime is outside the interactive lease")
             try:
-                wait_for(qwen_idle, 12, "Qwen did not finish the side turn")
-                park_qwen_cache()
+                wait_for(chat_idle, 12, "Chat did not finish the side turn")
+                park_chat_cache()
             except (OSError, RuntimeError) as exc:
                 print(f"{render['job_id']}: side turn KV checkpoint incomplete: {exc}", flush=True)
-            if render["side_chat_identity"] != unit_identity(QWEN):
+            if render["side_chat_identity"] != unit_identity(CHAT_UNIT):
                 raise MediaCheckpointError("The chat process changed during the interactive lease")
-            unit("stop", QWEN)
+            unit("stop", CHAT_UNIT)
         checkpoint_request("resume", pid=render["pid"], start_ticks=render["start_ticks"], timeout=90)
         if checkpoint_state(render) != "running":
             raise RuntimeError("ComfyUI did not return to the running CUDA state")
@@ -259,6 +274,11 @@ def can_pause(queue, prompt_id):
 
 def handle_side_turn(db, render, turn, prompt_id):
     request_id = turn["id"]
+    profile = selected_profile(STATE)
+    if profile[1] != "seppia":
+        side_queue.transition(db, request_id, side_queue.OPEN, "failed",
+                              "The selected chat runtime does not support interactive handoff")
+        return
     if job_store.cancellation_requested(db, render["job_id"]):
         side_queue.cancel_open(db, render["job_id"], "The media job is being cancelled")
         return
@@ -271,7 +291,7 @@ def handle_side_turn(db, render, turn, prompt_id):
         return
     automatic = turn["auto_profile"] is not None
     window_end = time.monotonic() + side_queue.AUTO_WINDOW_SECONDS
-    if not side_queue.begin_pause(db, render["job_id"], request_id, selected_chat(STATE)):
+    if not side_queue.begin_pause(db, render["job_id"], request_id, profile[0]):
         return
     render = render_record(db, render["job_id"])
     try:
@@ -303,24 +323,22 @@ def handle_side_turn(db, render, turn, prompt_id):
     def chat_ready():
         if not waiter_present():
             raise RuntimeError("The interactive request is no longer waiting")
-        if not active(QWEN):
+        if not active(CHAT_UNIT):
             raise RuntimeError("The chat service exited before accepting the side turn")
-        health = request(QWEN_URL + "/health")
-        return (isinstance(health, dict) and health.get("ready") is True
-                and (not automatic or health.get("model") == turn["auto_profile"]))
+        return chat_probe(profile)["ready"]
 
     try:
         print(f"{render['job_id']}: CUDA checkpointed ComfyUI PID {render['pid']}", flush=True)
         if not waiter_present() or (automatic and startup_left() <= 0):
             return
-        if active(QWEN):
+        if active(CHAT_UNIT):
             raise MediaCheckpointError("A chat runtime was started outside the interactive lease")
-        unit("start", QWEN)
+        unit("start", CHAT_UNIT)
         with db:
             db.execute("UPDATE job_control SET side_chat_identity=? WHERE job_id=?",
-                       (unit_identity(QWEN), render["job_id"]))
+                       (unit_identity(CHAT_UNIT), render["job_id"]))
         render = render_record(db, render["job_id"])
-        wait_for(chat_ready, startup_left() if automatic else 35, "Qwen failed to accept the side turn")
+        wait_for(chat_ready, startup_left() if automatic else 35, "Chat failed to accept the side turn")
         ready_ttl = min(10, startup_left()) if automatic else 10
         if ready_ttl <= 0 or not side_queue.transition(db, request_id, ("waiting",), "ready", ttl=ready_ttl):
             return
@@ -346,7 +364,8 @@ def handle_side_turn(db, render, turn, prompt_id):
 def render_media(db, job):
     workflow = WORKFLOWS[media_kind(db, job["id"])]
     output_node = workflow["output_node"]
-    observe_start = side_queue.auto_enabled(workflow["model"], selected_chat(STATE))
+    model, engine = selected_profile(STATE)
+    observe_start = engine == "seppia" and side_queue.auto_enabled(workflow["model"], model)
     render = render_record(db, job["id"])
     if render is None or job["prompt_id"] is None:
         raise RuntimeError("No saved ComfyUI submission to recover")
@@ -406,7 +425,9 @@ def execute(db, job):
     job_id = job["id"]
     chat_was_running = False
     try:
-        chat_was_running = active(QWEN)
+        # A cold NInfer start can outlast the entire interactive checkpoint.
+        interrupt_disabled = selected_profile(STATE)[1] != "seppia"
+        chat_was_running = active(CHAT_UNIT)
         if job_store.cancellation_requested(db, job_id):
             job_store.complete_cancellation(db, job_id, chat_was_running)
             return
@@ -415,10 +436,11 @@ def execute(db, job):
         if was_running and not comfy_idle():
             raise RuntimeError("ComfyUI has active or queued work")
         if chat_was_running:
-            prior_chat = unit_identity(QWEN)
-            wait_for(qwen_idle, 25, "The chat runtime still has active requests")
-            parked = park_qwen_cache()
-            print(f"{job_id}: Seppia checkpoint entries parked or flushed: {parked}", flush=True)
+            prior_chat = unit_identity(CHAT_UNIT)
+            wait_for(chat_idle, 25, "The chat runtime still has active requests")
+            parked = park_chat_cache()
+            if parked is not None:
+                print(f"{job_id}: Seppia checkpoint entries parked or flushed: {parked}", flush=True)
     except (OSError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as exc:
         job_store.fail_before_handoff(db, job_id, str(exc), chat_was_running)
         return
@@ -426,17 +448,18 @@ def execute(db, job):
     # Persist the original state before touching any process.
     with db:
         db.execute("""
-            INSERT INTO job_control (job_id,restore_chat,comfy_identity) VALUES (?,?,?)
+            INSERT INTO job_control (job_id,restore_chat,comfy_identity,interrupt_disabled) VALUES (?,?,?,?)
             ON CONFLICT(job_id) DO UPDATE SET restore_chat=excluded.restore_chat,
-                                             comfy_identity=excluded.comfy_identity
-        """, (job_id, int(chat_was_running), prior_comfy))
+                                             comfy_identity=excluded.comfy_identity,
+                                             interrupt_disabled=MAX(interrupt_disabled,excluded.interrupt_disabled)
+        """, (job_id, int(chat_was_running), prior_comfy, int(interrupt_disabled)))
         db.execute("UPDATE jobs SET state='running',comfy_was_running=?,updated=? WHERE id=?",
                    (int(was_running), time.time(), job_id))
     try:
         if chat_was_running:
-            if prior_chat != unit_identity(QWEN):
+            if prior_chat != unit_identity(CHAT_UNIT):
                 raise RuntimeError("The chat runtime changed during admission")
-            unit("stop", QWEN)
+            unit("stop", CHAT_UNIT)
         unit("start", COMFY)
         identity = unit_identity(COMFY)
         if prior_comfy is not None and prior_comfy != identity:
@@ -480,11 +503,11 @@ def recover(db, job):
         if references or job_store.media_input(db, job_id):
             comfy_workflows.cleanup(job_id, len(references))
         if restore_chat:
-            unit("start", QWEN)
-            wait_for(qwen_ready, 75, "The chat runtime did not become ready after GPU handoff")
-        elif active(QWEN):
-            if plan["side_chat_identity"] == unit_identity(QWEN):
-                unit("stop", QWEN)
+            unit("start", CHAT_UNIT)
+            wait_chat_ready(75, "The chat runtime did not become ready after GPU handoff")
+        elif active(CHAT_UNIT):
+            if plan["side_chat_identity"] == unit_identity(CHAT_UNIT):
+                unit("stop", CHAT_UNIT)
     except (OSError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as exc:
         update(db, job_id, recovery_error=str(exc), qwen_ready=0)
         print(f"{job_id}: GPU recovery will retry: {exc}", flush=True)
@@ -534,9 +557,9 @@ def warm_chat(db, boot, marker):
         try:
             if active(COMFY) and not comfy_idle():
                 return False
-            if not active(QWEN):
-                unit("start", QWEN)
-            wait_for(qwen_ready, 30, "The chat runtime did not become ready after boot")
+            if not active(CHAT_UNIT):
+                unit("start", CHAT_UNIT)
+            wait_chat_ready(30, "The chat runtime did not become ready after boot")
             marker.write_text(boot + "\n")
             return True
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:

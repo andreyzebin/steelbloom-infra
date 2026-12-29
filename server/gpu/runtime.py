@@ -1,6 +1,7 @@
 """Configuration shared by the scheduler and its OpenAI gateway."""
-import os
 import json
+import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
@@ -15,46 +16,150 @@ INFERENCE = {"model": CHAT_MODEL, "managed_by": "steelbloom", "api": "/v1",
              "status": "/api/v1/status", "routes": ["/v1/chat/completions", "/v1/responses"]}
 
 
+def installed(profile, engine):
+    """Only advertise a profile if all files needed by its engine are present."""
+    if not isinstance(profile, dict) or profile.get("engine", "seppia") != engine:
+        return False
+    weights = profile.get("weights")
+    if not isinstance(weights, list) or not weights or not all(
+        isinstance(path, str) and Path(path).is_file() for path in weights
+    ):
+        return False
+    if engine == "seppia":
+        return bool(profile.get("kv_disk"))
+    if not isinstance(profile.get("engine_home"), str) or not profile["engine_home"]:
+        return False
+    binary = Path(profile["engine_home"]) / "ninfer-serve"
+    return (len(weights) <= 2 and binary.is_file() and os.access(binary, os.X_OK)
+            and type(profile.get("max_context")) is int and profile["max_context"] > 0
+            and profile.get("expert_residency") in (None, "device", "host", "disk")
+            and isinstance(profile.get("vision", False), bool))
+
+
 def chat_profiles(state):
-    """Return installed alternate profiles. The default keeps its original ID."""
-    manifest = state / "chat-profiles.json"
+    """Reserve default and Seppia IDs even while their weights are unavailable."""
+    profiles = {}
+    reserved = {CHAT_MODEL}
+    for engine, filename in (("seppia", "chat-profiles.json"), ("ninfer", "ninfer-profiles.json")):
+        try:
+            manifest = json.loads((state / filename).read_text())
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            break  # A broken catalog cannot claim IDs from a higher priority one.
+        if not isinstance(manifest, dict):
+            break
+        for name, profile in manifest.items():
+            if name in reserved or not re.fullmatch(r"[a-zA-Z0-9_./:-]+", name):
+                continue
+            reserved.add(name)
+            if installed(profile, engine):
+                profiles[name] = profile
+    return profiles
+
+
+def chat_settings(state):
+    """The selected environment is also the rollback snapshot, independent of manifest updates."""
     try:
-        profiles = json.loads(manifest.read_text())
+        return (state / "chat-profile.env").read_text()
     except FileNotFoundError:
-        return {}
-    return {
-        name: profile
-        for name, profile in profiles.items()
-        if all(Path(path).is_file() for path in profile["weights"])
-    }
+        return None
+
+
+def selected_profile(state):
+    # Read both fields from the same atomic replacement, including older Seppia envs.
+    settings = chat_settings(state)
+    if settings is None:
+        return CHAT_MODEL, "seppia"
+    values = dict(line.split("=", 1) for line in settings.splitlines() if "=" in line)
+    name = values.get("STEELBLOOM_MODEL_ID")
+    engine = values.get("STEELBLOOM_ENGINE", "seppia")
+    if not name or engine not in ("seppia", "ninfer"):
+        raise RuntimeError("Invalid selected chat profile")
+    return name, engine
 
 
 def selected_chat(state):
-    try:
-        first = (state / "chat-profile.env").read_text().splitlines()[0]
-    except FileNotFoundError:
-        return CHAT_MODEL
-    return first.removeprefix("STEELBLOOM_MODEL_ID=")
+    return selected_profile(state)[0]
+
+
+def selected_engine(state):
+    return selected_profile(state)[1]
+
+
+def write_chat_settings(state, contents):
+    target = state / "chat-profile.env"
+    if contents is None:
+        target.unlink(missing_ok=True)
+        return
+    with NamedTemporaryFile(mode="w", dir=state, delete=False) as handle:
+        temp = Path(handle.name)
+        try:
+            handle.write(contents)
+            handle.flush()
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def select_chat(state, name):
-    settings = state / "chat-profile.env"
     if name == CHAT_MODEL:
-        settings.unlink(missing_ok=True)
+        write_chat_settings(state, None)
         return
     profile = chat_profiles(state)[name]
-    with NamedTemporaryFile(mode="w", dir=state, delete=False) as handle:
-        handle.write(f"STEELBLOOM_MODEL_ID={name}\n")
-        for key, path in (("WEIGHTS", profile["weights"][0]), ("KV_DISK", profile["kv_disk"])):
-            handle.write(f'STEELBLOOM_{key}="{path}"\n')
+    weights = profile["weights"]
+    values = {"STEELBLOOM_MODEL_ID": name, "STEELBLOOM_WEIGHTS": weights[0]}
+    if "engine_home" in profile:
+        values["STEELBLOOM_ENGINE_HOME"] = profile["engine_home"]
+    if profile.get("engine", "seppia") == "ninfer":
+        values["STEELBLOOM_ENGINE"] = "ninfer"
+        values["STEELBLOOM_NINFER_MAX_CONTEXT"] = profile["max_context"]
+        values["STEELBLOOM_NINFER_VISION"] = int(profile.get("vision", False))
+        if len(weights) == 2:
+            values["STEELBLOOM_NINFER_ENGRAM"] = weights[1]
+        if profile.get("expert_residency"):
+            values["STEELBLOOM_NINFER_EXPERT_RESIDENCY"] = profile["expert_residency"]
+    else:
+        values["STEELBLOOM_KV_DISK"] = profile["kv_disk"]
         if "vram_budget" in profile:
-            handle.write(f'STEELBLOOM_VRAM_BUDGET="{profile["vram_budget"]}"\n')
-        if "engine_home" in profile:
-            handle.write(f'STEELBLOOM_ENGINE_HOME="{profile["engine_home"]}"\n')
+            values["STEELBLOOM_VRAM_BUDGET"] = profile["vram_budget"]
         if "kv_idle_reclaim_ms" in profile:
-            handle.write(f'SEPPIA_KV_IDLE_RECLAIM_MS={profile["kv_idle_reclaim_ms"]}\n')
-    Path(handle.name).replace(settings)
+            values["SEPPIA_KV_IDLE_RECLAIM_MS"] = profile["kv_idle_reclaim_ms"]
+
+    lines = []
+    for key, value in values.items():
+        value = str(value)
+        if any(c in value for c in ("\r", "\n", "\0")):
+            raise RuntimeError(f"Invalid value in chat profile for {key}")
+        if key in ("STEELBLOOM_WEIGHTS", "STEELBLOOM_ENGINE_HOME", "STEELBLOOM_KV_DISK",
+                   "STEELBLOOM_NINFER_ENGRAM", "STEELBLOOM_VRAM_BUDGET"):
+            value = json.dumps(value, ensure_ascii=False)
+        lines.append(f"{key}={value}\n")
+    write_chat_settings(state, "".join(lines))
+
+
+def chat_probe_path(engine):
+    return "/v1/load" if engine == "ninfer" else "/health"
+
+
+def chat_health(model, engine, payload):
+    """Normalize native probes and require a matching identity before granting the GPU."""
+    info = payload if isinstance(payload, dict) else {}
+    counts = info.get("requests") if engine == "ninfer" else info
+    counts = counts if isinstance(counts, dict) else {}
+    running, waiting = counts.get("running"), counts.get("waiting")
+    if engine == "ninfer":
+        required = (running, waiting, counts.get("admitted"))
+        ready = all(type(value) is int and value >= 0 for value in required)
+    else:
+        required = (running, waiting)
+        ready = engine == "seppia" and info.get("ready") is True
+    ready = ready and info.get("model") == model
+    idle = ready and all(type(value) is int and value == 0 for value in required)
+    return {"model": model, "ready": ready, "idle": idle, "running": running, "waiting": waiting}
 
 
 def inference_status(state):
-    return {**INFERENCE, "selected_model": selected_chat(state), "models": [CHAT_MODEL, *chat_profiles(state)]}
+    model, engine = selected_profile(state)
+    return {**INFERENCE, "selected_model": model, "engine": engine,
+            "models": [CHAT_MODEL, *chat_profiles(state)]}

@@ -438,7 +438,8 @@ def route(handler, connect, quiescing, inference_count):
             interactive = turn["state"] if turn else None
             pending, streams = inference_count()
             inference = inference_status(handler.server.gpu_state)
-            window = side_queue.auto_status(db, active["id"], inference["selected_model"]) if active else None
+            window = (side_queue.auto_status(db, active["id"], inference["selected_model"])
+                      if active and inference["engine"] == "seppia" else None)
             activity = handler.server.inference_activity() if streams or interactive == "streaming" else None
             allocation = None
             if active is not None:

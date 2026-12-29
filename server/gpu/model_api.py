@@ -15,7 +15,10 @@ from urllib.parse import urlsplit
 import job_store
 import jobs_api
 import media_refs
-from runtime import CHAT_ADDRESS, CHAT_ADMIN_URL, CHAT_MODEL, INFERENCE, chat_profiles, selected_chat
+from runtime import (
+    CHAT_ADDRESS, CHAT_ADMIN_URL, CHAT_MODEL, INFERENCE, chat_health, chat_probe_path,
+    chat_profiles, selected_chat, selected_profile,
+)
 import side_queue
 
 GATE_PORT = 18198
@@ -36,7 +39,20 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
         with inference_lock:
             return len(pending), len(streams)
 
+    def ninfer_health(model):
+        try:
+            with closing(HTTPConnection(CHAT_ADDRESS, timeout=.5)) as upstream:
+                upstream.request("GET", chat_probe_path("ninfer"))
+                response = upstream.getresponse()
+                if response.status == 200:
+                    return chat_health(model, "ninfer", json.load(response))
+        except (OSError, ValueError, HTTPException):
+            pass
+        return {"ready": False, "model": model}
+
     def inference_activity():
+        if selected_profile(state)[1] != "seppia":
+            return None
         try:
             key = (state / "seppia-admin.key").read_text().strip()
             admin = urlsplit(CHAT_ADMIN_URL)
@@ -201,7 +217,11 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
                         self.reply(503, "Shutdown in progress", code="power_draining", retry=False)
                         return
                     if job_store.next_job(db) is None and take_shared(lease):
-                        switching = requested is not None and requested != selected_chat(state)
+                        selected, engine = selected_profile(state)
+                        switching = requested is not None and (
+                            requested != selected or
+                            (engine == "ninfer" and not ninfer_health(selected)["ready"])
+                        )
                         if switching:
                             fcntl.flock(lease, fcntl.LOCK_UN)
                             if not take_exclusive(lease, 0):
@@ -222,7 +242,11 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
                                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                                     self.reply(503, str(error), code="model_switch_failed", retry=False)
                                     return
-                            self.proxy(body)
+                            if body is None and engine == "ninfer":
+                                health = ninfer_health(selected)
+                                jobs_api.respond(self, 200 if health["ready"] else 503, health)
+                            else:
+                                self.proxy(body)
                             return
                         fcntl.flock(lease, fcntl.LOCK_UN)
                     if self.disconnected():
@@ -258,7 +282,11 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
                 choices = (str, list) if self.path == "/v1/responses" else (list,)
                 if not isinstance(content, choices) or not content:
                     raise ValueError()
-                current = selected_chat(state)
+                current, engine = selected_profile(state)
+                if engine != "seppia":
+                    self.reply(409, "This inference profile does not support a render window",
+                               code="window_unavailable", retry=False)
+                    return
                 if data.get("model") != current:
                     self.reply(400, f"The render can resume the active inference profile {current}", retry=False)
                     return

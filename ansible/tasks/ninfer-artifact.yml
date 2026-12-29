@@ -1,0 +1,35 @@
+---
+- name: Ensure the artifact directory exists
+  ansible.builtin.file:
+    path: "{{ ninfer_artifact.dest | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Resume the pinned artifact and verify its size and SHA-256
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/bash
+      - -c
+      - |
+        set -euo pipefail
+        url=$1 file=$2 length=$3 digest=$4
+        exec 9>"$file.steelbloom.lock"
+        flock -x 9
+        size=$(stat -c %s "$file" 2>/dev/null || echo 0)
+        if (( size > length )); then
+          printf 'Unexpected size for %s: %s bytes\n' "$file" "$size" >&2
+          exit 1
+        fi
+        if (( size < length )); then
+          wget --continue --timeout=45 --tries=8 --no-verbose -O "$file" "$url"
+          echo downloaded
+        fi
+        test "$(stat -c %s "$file")" = "$length"
+        printf '%s  %s\n' "$digest" "$file" | sha256sum --strict --check
+      - --
+      - "{{ ninfer_artifact.url }}"
+      - "{{ ninfer_artifact.dest }}"
+      - "{{ ninfer_artifact.size | string }}"
+      - "{{ ninfer_artifact.sha256 }}"
+  register: ninfer_artifact_result
+  changed_when: "'downloaded' in ninfer_artifact_result.stdout_lines"

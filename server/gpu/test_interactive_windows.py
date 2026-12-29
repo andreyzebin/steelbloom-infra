@@ -55,12 +55,12 @@ class InteractiveWindowTest(unittest.TestCase):
         self.enterContext(patch.object(worker, "unit_identity", return_value="boot:pid:ticks"))
         self.enterContext(patch.object(worker, "active", side_effect=lambda name: self.chat_running))
         self.enterContext(patch.object(worker, "unit", side_effect=self.unit))
-        self.enterContext(patch.object(worker, "park_qwen_cache", return_value=0))
+        self.enterContext(patch.object(worker, "park_chat_cache", return_value=0))
         self.enterContext(patch.object(worker, "request", side_effect=self.request))
         self.enterContext(patch.object(worker, "checkpoint_request", side_effect=self.checkpoint))
 
     def unit(self, action, name):
-        self.assertEqual(name, worker.QWEN)
+        self.assertEqual(name, worker.CHAT_UNIT)
         self.assertEqual(self.cuda, "checkpointed")
         self.events.append(action)
         self.chat_running = action == "start"
@@ -82,7 +82,7 @@ class InteractiveWindowTest(unittest.TestCase):
                 node = job_store.WORKFLOWS["qwen_image"]["output_node"]
                 return {"prompt": {"status": {"status_str": "success"}, "outputs": {node: {"images": ["ok"]}}}}
             return {}
-        self.assertEqual(url, worker.QWEN_URL + "/health")
+        self.assertEqual(url, worker.CHAT_URL + "/health")
         self.assertTrue(self.chat_running)
         return {"ready": True, "running": 0, "waiting": 0, "model": self.model}
 

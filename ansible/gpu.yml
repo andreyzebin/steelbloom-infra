@@ -10,6 +10,7 @@
       {{
         (
           lookup('ansible.builtin.file', gpu_assets_dir + '/worker.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/chat-launch.sh') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/model_api.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/jobs_api.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/estimates.py') +
@@ -326,6 +327,12 @@
         name: steelbloom-comfyui.service
         state: restarted
       when: gpu_comfy_config.changed and not ansible_check_mode
+
+    - name: Install the chat launcher before loading its unit
+      ansible.builtin.copy:
+        src: ../server/gpu/chat-launch.sh
+        dest: "{{ gpu_install }}/tools/chat-launch.sh"
+        mode: "0700"
 
     - name: Install user units
       ansible.builtin.copy:

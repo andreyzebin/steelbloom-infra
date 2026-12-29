@@ -233,13 +233,13 @@ class SchedulerTest(unittest.TestCase):
               patch.object(worker, "request", return_value={
                   "ready": True, "model": CHAT_MODEL, "running": 0, "waiting": 0,
               }),
-              patch.object(worker, "park_qwen_cache"),
+              patch.object(worker, "park_chat_cache"),
               patch.object(worker, "unit", side_effect=[timeout, None]) as unit):
             with self.assertRaisesRegex(RuntimeError, "Could not load fixture-q4"):
                 worker.switch_chat_profile("fixture-q4")
         self.assertEqual(selected_chat(self.path), CHAT_MODEL)
         self.assertEqual([item.args for item in unit.call_args_list],
-                         [("stop", worker.QWEN), ("start", worker.QWEN)])
+                         [("stop", worker.CHAT_UNIT), ("start", worker.CHAT_UNIT)])
 
     def test_reference_admission_binding_and_replay(self):
         raw = b"\x89PNG\r\n\x1a\nfixture"
@@ -497,7 +497,7 @@ class SchedulerTest(unittest.TestCase):
                 self.assertFalse(marker.exists())
                 job_store.cancel(db, "queued")
                 self.assertTrue(worker.warm_chat(db, "boot", marker))
-                unit.assert_called_once_with("start", worker.QWEN)
+                unit.assert_called_once_with("start", worker.CHAT_UNIT)
                 ready.assert_called_once()
                 self.assertEqual(marker.read_text(), "boot\n")
 

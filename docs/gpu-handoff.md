@@ -193,3 +193,20 @@ nvidia-smi
 Профили `minimax-h3-image-uncensored` и `minimax-h3-video-uncensored` помечены `status: experimental` в `workflows.json`. У image это официальный DiT с энкодером Sakura (лицензия H3-Image запрещает uncensored-версию генератора, разцензурен только энкодер промпта); у video — веса MobiusDevelopment Q4_K_M и энкодер Sakura, лежащие в `~/comfyui/minimax-uncensored/` и подключённые symlink'ами в `models/`. Оба профиля проверены только смоуком: поведение DiT на пограничных промптах не тестировалось.
 
 Источники: [Ansible systemd_service](https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/systemd_service_module.html), [ComfyUI HTTP API](https://docs.comfy.org/development/comfyui-server/comms_routes), [механизм KV-кэша Seppia](https://github.com/sfumato-ai/seppia/blob/main/DESIGN.md).
+
+## Текстовые профили NInfer
+
+NInfer и Seppia используют один управляемый systemd-сервис и один внутренний адрес чата. Шлюз сохраняет OpenAI-совместимые `GET /v1/models`, `POST /v1/chat/completions` и `POST /v1/responses`. Выбери модель через поле `model`. Планировщик получает эксклюзивный доступ к GPU, останавливает прежний процесс, запускает нужный движок и проверяет идентификатор готовой модели. При ошибке переключения он восстанавливает прежний профиль. Административный порт Seppia остаётся за Seppia.
+
+```bash
+ansible-playbook -i ansible/inventory.local.ini ansible/gpu.yml
+ansible-playbook -i ansible/inventory.local.ini ansible/ninfer.yml
+```
+
+По умолчанию второй playbook готовит Glimmer. Для другого набора передай, например, `-e '{"ninfer_selected":["mistral-nano-95b-stq3bit","deepseek-v4.1-flash-iq1m"]}'`. Запускай provisioning после завершения любых внешних загрузок тех же файлов. Playbook продолжает частичные загрузки и сверяет закреплённые SHA‑256. Каталог NInfer публикуется отдельно от каталога Seppia, когда файлы проверены. Выбор профиля по умолчанию остаётся прежним.
+
+При запуске медиа планировщик освобождает GPU и затем восстанавливает выбранный чат. Для Seppia сохраняется процедура сохранения KV. Для NInfer восстановление контекста после выгрузки пока не подключено. Интерактивные окна внутри рендера доступны для Seppia. Dexter служит отдельным инструментом со своим протоколом и в каталог текстовых моделей не входит.
+
+Проверяй профили коротким запросом через шлюз. Для отката сначала выбери рабочий профиль Seppia через обычный чат-запрос, затем верни прежний Ansible-релиз. Это сохраняет согласованность выбранного профиля и движка.
+
+29 декабря 2026 на Steelbloom проверена передача GPU **Qwen Q4 → Qwen Image → Qwen Q4**. Рендер завершился, PID чата сменился, следующий запрос через шлюз получил ответ. SHA‑256 весов Glimmer совпала. Реальная проверка NInfer на RTX 3090 ожидает завершения загрузки архива движка.

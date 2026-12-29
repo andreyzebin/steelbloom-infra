@@ -221,7 +221,7 @@ class PowerDrainTest(unittest.TestCase):
 
     def test_running_services_must_report_idle(self):
         with (patch.object(worker, "active", return_value=True),
-              patch.object(worker, "qwen_idle", return_value=False) as chat,
+              patch.object(worker, "chat_idle", return_value=False) as chat,
               patch.object(worker, "comfy_idle", return_value=False) as media):
             self.assertFalse(worker.engines_idle())
             chat.return_value = True
