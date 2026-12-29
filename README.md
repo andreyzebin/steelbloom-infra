@@ -93,7 +93,13 @@ curl -fsS 'http://127.0.0.1:18198/api/v1/jobs/image-demo-01?wait=25'
 
 ## OpenCode
 
-Подключи OpenAI-совместимый провайдер к `http://127.0.0.1:18198/v1`. Для OpenCode 2 пакет провайдера — `@opencode/ai/providers/openai-compatible`. Объяви модели `qwen4-35b-a3b` и, если установлен, `qwen4-35b-a3b-gsq-q4`. Если провайдер требует ключ, передай локальную строку через переменную окружения. Она служит параметром клиента, доступ к серверу даёт SSH.
+Подключи OpenAI-совместимый провайдер к `http://127.0.0.1:18198/v1`. Для OpenCode 2 пакет провайдера — `@opencode/ai/providers/openai-compatible`. Объяви в `providers.steelbloom.models` модели, которые видны в `GET /v1/models` на шлюзе. Для Glimmer это `muse-glimmer-30b-iq3xxs`. После правки выполни `opencode reload` и проверь `opencode models`. Параметры модели и проверка плагина описаны в [руководстве по интеграции](docs/scheduler-integration.md#open-code-catalog). Если провайдер требует ключ, передай локальную строку через переменную окружения. Она служит параметром клиента, доступ к серверу даёт SSH.
+
+Для работы со скиллом `model-ops` запусти OpenCode в корне этого репозитория.
+
+```bash
+opencode /путь/к/steelbloom-infra
+```
 
 | Что подключить | Где задать |
 |---|---|
