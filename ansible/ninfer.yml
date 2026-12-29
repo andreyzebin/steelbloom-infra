@@ -1,11 +1,12 @@
 ---
-- name: Provision verified NInfer chat profiles
+- name: Provision verified NInfer model profiles
   hosts: steelbloom
   gather_facts: true
   vars_files:
     - vars/ninfer.yml
   vars:
     ninfer_selected: [muse-glimmer-30b-iq3xxs]
+    ninfer_dexter: false
     ninfer_state: "{{ ansible_facts.user_dir }}/.local/state/steelbloom/gpu"
     ninfer_models_dir: "{{ ansible_facts.user_dir }}/models"
   tasks:
@@ -15,7 +16,7 @@
           - ninfer_selected is sequence
           - ninfer_selected is not string
           - ninfer_selected | difference(ninfer_profiles.keys() | list) | length == 0
-          - ninfer_selected | length > 0
+          - (ninfer_selected | length > 0) or (ninfer_dexter | bool)
 
     - name: Verify the pinned NInfer archive
       ansible.builtin.include_tasks: tasks/ninfer-artifact.yml
@@ -35,6 +36,9 @@
           - |
             set -euo pipefail
             target=$1 archive="$1.tar.zst.001"
+            exec 9>"$target.install.lock"
+            flock -x 9
+            if [[ -x "$target/ninfer-serve" ]]; then exit 0; fi
             stage=$(mktemp -d -- "$target.stage.XXXXXX")
             trap 'rm -rf -- "$stage"' EXIT
             tar --zstd -xf "$archive" -C "$stage"
@@ -47,8 +51,9 @@
     - name: Verify model artifacts before publishing them
       ansible.builtin.include_tasks: tasks/ninfer-artifact.yml
       loop: >-
-        {{ ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected)
-           | map(attribute='value.files') | flatten }}
+        {{ (ninfer_profiles | dict2items | selectattr('key', 'in', ninfer_selected)
+            | map(attribute='value.files') | flatten)
+           + ([ninfer_dexter_model] if ninfer_dexter | bool else []) }}
       loop_control:
         loop_var: model_file
         label: "{{ model_file.path }}"
@@ -81,6 +86,14 @@
         loop_var: selected
         label: "{{ selected.key }}"
 
+    - name: Collect the verified Dexter model specification
+      ansible.builtin.set_fact:
+        ninfer_dexter_verified:
+          id: "{{ ninfer_dexter_model.id }}"
+          engine_home: "{{ ninfer_home }}"
+          weights: "{{ ninfer_models_dir }}/{{ ninfer_dexter_model.path }}"
+      when: ninfer_dexter | bool
+
     - name: Publish verified profiles atomically
       ansible.builtin.command:
         argv:
@@ -101,7 +114,16 @@
                     handle.write("\n")
                 os.replace(handle.name, path)
                 print("updated")
-          - "{{ ninfer_state }}/ninfer-profiles.json"
-        stdin: "{{ ninfer_verified | to_json }}"
+          - "{{ ninfer_state }}/{{ publication.name }}"
+        stdin: "{{ publication.data | to_json }}"
+      loop:
+        - name: ninfer-profiles.json
+          data: "{{ ninfer_verified | default({}) }}"
+        - name: dexter-profile.json
+          data: "{{ ninfer_dexter_verified | default({}) }}"
+      loop_control:
+        loop_var: publication
+        label: "{{ publication.name }}"
+      when: publication.data | length > 0
       register: ninfer_publication
       changed_when: ninfer_publication.stdout == "updated"

@@ -5,6 +5,7 @@
 
 """Local stdio tool adapter for the Steelbloom GPU worker."""
 import asyncio
+import base64
 import json
 import math
 import os
@@ -77,8 +78,44 @@ def submit(model, inputs, request_id, seed, timeout_seconds):
 
 @mcp.tool(annotations=READ_ONLY)
 async def list_models() -> dict[str, object]:
-    """Return the managed inference profile and background job catalog with input schemas."""
+    """Return chat, background job, and action model profiles from the scheduler."""
     return await asyncio.to_thread(get_json, "/models")
+
+
+def dexter_screenshot(instruction, file_path, cursor_x, cursor_y):
+    if not instruction.strip() or len(instruction) > 1024:
+        raise ValueError("instruction must contain 1–1024 characters")
+    if not all(math.isfinite(value) and 0 <= value <= 1 for value in (cursor_x, cursor_y)):
+        raise ValueError("Cursor coordinates must be normalized between 0 and 1")
+    path = Path(file_path).expanduser()
+    limit = 2 * 1024 * 1024
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError("The screenshot must be a regular file")
+        data = source.read(limit + 1)
+    if len(data) > limit or not data.startswith(b"\xff\xd8"):
+        raise ValueError("Use a baseline JPEG screenshot of 2 MiB or less")
+    frame = base64.b64encode(data).decode("ascii")
+    cursor = [cursor_x, cursor_y, 0, 0, 0]
+    payload = {
+        "model": "dexter-0.8b-int8",
+        "instruction": instruction,
+        "observations": [{"t": 1, "state": cursor, "frame": frame}],
+    }
+    with request("/actions/dexter/step", payload, timeout=360) as response:
+        return json.load(response)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+async def dexter_suggest(
+    instruction: str, file_path: str, cursor_x: float = 0.5, cursor_y: float = 0.5,
+) -> dict[str, object]:
+    """Get Dexter mouse suggestions for a user-provided local baseline JPEG screenshot.
+
+    Cursor coordinates are fractions of the screenshot, measured from its top left.
+    The tool runs one inference step and returns predicted movements and buttons.
+    """
+    return await asyncio.to_thread(dexter_screenshot, instruction, file_path, cursor_x, cursor_y)
 
 
 @mcp.tool(annotations=REGISTER)

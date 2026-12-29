@@ -18,6 +18,7 @@ from urllib.request import Request, urlopen
 from model_api import create_server, take_exclusive
 from comfy_checkpoint import checkpoint_request
 import comfy_workflows
+import dexter_api
 import estimates
 import media_refs
 import side_queue
@@ -176,8 +177,49 @@ def switch_chat_profile(requested):
         raise RuntimeError(f"Could not load {requested}: {error}") from error
 
 
+def restore_dexter_chat():
+    """Only under the exclusive inference lease. Never change the selected chat profile."""
+    marker = STATE / dexter_api.RESTORE
+    if marker.read_text().strip() != selected_profile(STATE)[0]:
+        raise RuntimeError("The selected chat profile changed during a Dexter step")
+    if active(COMFY) and not comfy_idle():
+        raise RuntimeError("ComfyUI has active or queued work")
+    if not active(CHAT_UNIT):
+        unit("start", CHAT_UNIT)
+    wait_chat_ready(75, "The chat runtime did not recover after the Dexter step")
+    marker.unlink()
+
+
+def run_dexter(lease, spec, payload):
+    """Borrow the GPU for a single step without persisting observations or changing profiles."""
+    if active(COMFY) and not comfy_idle():
+        raise dexter_api.Problem(503, "gpu_busy", "ComfyUI has active or queued work")
+    if not active(CHAT_UNIT):
+        return dexter_api.run_child(lease, spec, payload)
+
+    identity = unit_identity(CHAT_UNIT)
+    if not chat_idle():
+        raise dexter_api.Problem(503, "gpu_busy", "The chat runtime is busy")
+    park_chat_cache()
+    if unit_identity(CHAT_UNIT) != identity:
+        raise RuntimeError("The chat runtime changed during admission")
+    marker = STATE / dexter_api.RESTORE
+    temp = marker.with_suffix(".tmp")
+    temp.write_text(selected_profile(STATE)[0] + "\n")
+    temp.replace(marker)
+    try:
+        unit("stop", CHAT_UNIT)
+        return dexter_api.run_child(lease, spec, payload)
+    finally:
+        try:
+            restore_dexter_chat()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            raise dexter_api.Problem(503, "chat_recovering", "Chat restoration will retry") from error
+
+
 def engines_idle():
-    return (not active(CHAT_UNIT) or chat_idle()) and (not active(COMFY) or comfy_idle())
+    return (not dexter_api.recovery_pending(STATE)
+            and (not active(CHAT_UNIT) or chat_idle()) and (not active(COMFY) or comfy_idle()))
 
 
 def render_record(db, job_id):
@@ -536,7 +578,9 @@ def run():
     # systemd owns the daemon. The lock also rejects accidental manual duplication.
     with (STATE / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with closing(connect()) as db, create_server(STATE, connect, switch_chat=switch_chat_profile) as api:
+        with closing(connect()) as db, create_server(
+            STATE, connect, switch_chat=switch_chat_profile, run_action=run_dexter
+        ) as api:
             job_store.enable_queue(db)
             side_queue.cancel_stale(db)
             power_drain.recover(db)
@@ -552,7 +596,8 @@ def run():
 
 def warm_chat(db, boot, marker):
     with (STATE / "inference.lock").open("a") as lease:
-        if not take_exclusive(lease, 0) or job_store.draining(db) or job_store.next_job(db):
+        if (not take_exclusive(lease, 0) or job_store.draining(db)
+                or job_store.next_job(db) or dexter_api.recovery_pending(STATE)):
             return False
         try:
             if active(COMFY) and not comfy_idle():
@@ -582,6 +627,21 @@ def process_jobs(db, quiescing):
         if replacing:
             quiescing.set()
         job = job_store.next_job(db)
+        # A previous worker may have died after parking chat. Never interrupt a running render.
+        if (not replacing and (job is None or job["state"] == "queued")
+                and dexter_api.recovery_pending(STATE) and not job_store.draining(db)):
+            with (STATE / "inference.lock").open("a") as lease:
+                if not take_exclusive(lease, 1):
+                    continue
+                if dexter_api.recovery_pending(STATE) and not job_store.draining(db):
+                    try:
+                        restore_dexter_chat()
+                        warmed = True
+                    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                        print(f"Dexter chat recovery will retry: {error}", flush=True)
+            if dexter_api.recovery_pending(STATE):
+                time.sleep(10)
+            continue
         if not replacing and time.monotonic() >= next_cleanup:
             media_refs.garbage_collect(db)
             next_cleanup = time.monotonic() + 600
@@ -599,6 +659,9 @@ def process_jobs(db, quiescing):
             if not take_exclusive(lease, 25):
                 continue
             if job["state"] == "queued":
+                # The request that held the lease may have failed to restore chat.
+                if dexter_api.recovery_pending(STATE):
+                    continue
                 if job_store.claim(db, job["id"]):
                     execute(db, job)
             elif job["state"] == "starting":

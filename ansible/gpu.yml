@@ -12,6 +12,7 @@
           lookup('ansible.builtin.file', gpu_assets_dir + '/worker.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/chat-launch.sh') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/model_api.py') +
+          lookup('ansible.builtin.file', gpu_assets_dir + '/dexter_api.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/jobs_api.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/estimates.py') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/job_store.py') +
@@ -205,6 +206,7 @@
       loop:
         - worker.py
         - model_api.py
+        - dexter_api.py
         - jobs_api.py
         - estimates.py
         - job_store.py

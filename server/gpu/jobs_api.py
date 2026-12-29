@@ -412,7 +412,8 @@ def route(handler, connect, quiescing, inference_count):
     if path == PREFIX + "/models" and method == "GET":
         respond(handler, 200, {"items": [
             profile_view(workflow) for workflow in job_store.WORKFLOWS.values()
-        ], "inference": inference_status(handler.server.gpu_state)})
+        ], "inference": inference_status(handler.server.gpu_state),
+            "actions": handler.server.action_catalog()})
         return
     mutating = method in {"POST", "PATCH", "DELETE"}
     if mutating and quiescing.is_set():
@@ -441,8 +442,12 @@ def route(handler, connect, quiescing, inference_count):
             window = (side_queue.auto_status(db, active["id"], inference["selected_model"])
                       if active and inference["engine"] == "seppia" else None)
             activity = handler.server.inference_activity() if streams or interactive == "streaming" else None
+            dexter = handler.server.dexter_active.is_set()
+            action_recovering = handler.server.action_recovering()
             allocation = None
-            if active is not None:
+            if dexter:
+                allocation = {"kind": "action", "model": handler.server.dexter_model, "phase": "serving"}
+            elif active is not None:
                 allocation = {"kind": "inference" if interactive in ("ready", "streaming") else "job",
                               "model": inference["selected_model"] if interactive in ("ready", "streaming") else active["model"],
                               "job_id": active["id"], "phase": active["phase"]}
@@ -451,7 +456,8 @@ def route(handler, connect, quiescing, inference_count):
             respond(handler, 200, {
                 "ready": ready, "draining": draining, "queued": queued, "capacity": job_store.MAX_QUEUED,
                 "active_job": active, "active_job_estimate": estimate, "allocation": allocation,
-                "inference": {**inference, "admission_open": ready and job is None,
+                "action_recovering": action_recovering and not dexter,
+                "inference": {**inference, "admission_open": ready and job is None and not dexter and not action_recovering,
                               "active_requests": streams + int(interactive == "streaming"),
                               "waiting_requests": pending + int(interactive in ("waiting", "ready")),
                               "interactive_turn": interactive, "automatic_window": window, "activity": activity},

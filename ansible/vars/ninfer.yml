@@ -38,3 +38,10 @@ ninfer_profiles:
         revision: 6dd3ddcf389259c4267f205b2d4208031fca4bec
         size: 110940717600
         sha256: acfc764f4dfd7a56b853c21f7d3868dbd49f13fdda5d5d1e61560bba752bd590
+ninfer_dexter_model:
+  id: dexter-0.8b-int8
+  path: dexter/Dexter-1-0.8B-INT8-ninferall-v4.ninfer
+  repo: WaveCut/Dexter-1-0.8B-NInfer-all
+  revision: 6d8114e3f1bb0388cc8e233e68995075e3069744
+  size: 1164956416
+  sha256: 5fdb9683e7ce9aca497a71176d3085f446080fdc993872e666950770f7741397

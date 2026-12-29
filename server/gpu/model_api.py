@@ -12,6 +12,7 @@ from threading import Event, Lock
 import time
 from urllib.parse import urlsplit
 
+import dexter_api
 import job_store
 import jobs_api
 import media_refs
@@ -29,7 +30,7 @@ MAX_UPSTREAM_ERROR = 64 * 1024
 TEMPLATE_STEP_OVERFLOW = "chat template error: template execution step limit exceeded"
 
 
-def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
+def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_action=None):
     quiescing = Event()
     inference_lock = Lock()
     pending = set()
@@ -140,6 +141,9 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
             jobs_api.respond(self, 200, {"object": "list", "data": list(models.values())})
 
         def do_POST(self):
+            if self.path == dexter_api.STEP and run_action is not None:
+                dexter_api.dispatch(self, state, quiescing, run_action)
+                return
             if self.path.startswith(jobs_api.PREFIX + "/"):
                 jobs_api.dispatch(self, connect, quiescing, inference_count)
                 return
@@ -232,6 +236,10 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
                                 return
                         # Admission may have changed while acquiring the shared lease.
                         if not job_store.draining(db) and job_store.next_job(db) is None:
+                            if dexter_api.recovery_pending(state):
+                                self.reply(503, "The chat runtime is recovering after a Dexter step",
+                                           code="chat_recovering")
+                                return
                             if body is not None:
                                 with inference_lock:
                                     pending.remove(self)
@@ -394,6 +402,10 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.quiescing = quiescing
     server.gpu_state = state
+    server.dexter_active = Event()
+    server.dexter_model = None
+    server.action_catalog = lambda: dexter_api.catalog(state) if run_action is not None else []
+    server.action_recovering = lambda: dexter_api.recovery_pending(state)
     server.inference_activity = inference_activity
     return server
 
