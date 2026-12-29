@@ -132,6 +132,8 @@ python3 -m unittest discover -s laptop -p 'test_*.py'
 ## Документация
 
 - [GPU, HTTP API, MCP, установка и контрольные замеры](docs/gpu-handoff.md)
+- [Добавление модели или движка в планировщик](docs/scheduler-integration.md)
+- [Скилл Model Ops для агента](.agents/skills/model-ops/SKILL.md)
 - [Хранилище референсов и рабочие пространства](docs/workspace-api-design.md)
 - [Локальное питание и Wake-on-LAN](docs/power-control.md)
 - [Шаблон инструкций для OpenCode](laptop/opencode-steelbloom-agents.md)
