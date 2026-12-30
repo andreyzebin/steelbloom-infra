@@ -55,7 +55,7 @@ def note_running(db, job_id):
 
 
 def auto_status(db, job_id, profile, *, request_id=None):
-    # job_store also installs the side queue schema during connect().
+    # job_store initializes the side queue schema before serving requests.
     import job_store
 
     workflow = job_store.WORKFLOWS.get(job_store.media_kind(db, job_id), {})

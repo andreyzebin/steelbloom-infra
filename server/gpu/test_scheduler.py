@@ -30,7 +30,7 @@ class SchedulerTest(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(TemporaryDirectory())
         self.path = Path(temporary)
-        with closing(self.connect()) as db:
+        with closing(job_store.initialize(self.path)) as db:
             job_store.enable_queue(db)
         self.server = self.enterContext(model_api.create_server(self.path, self.connect, port=0))
         thread = Thread(target=self.server.serve_forever, daemon=True)
@@ -55,6 +55,46 @@ class SchedulerTest(unittest.TestCase):
 
     def submit(self, key, data=PAYLOAD):
         return self.http("POST", JOBS, data, **{"Idempotency-Key": key})
+
+    def test_request_connections_do_not_repeat_schema_initialization(self):
+        with patch.object(job_store, "setup", side_effect=AssertionError("unexpected schema setup")):
+            self.assertEqual(self.http("GET", "/api/v1/status")[0], 200)
+            self.assertEqual(self.submit("after-initialization")[0], 202)
+
+    def test_state_store_busy_returns_retryable_chat_error_and_releases_admission(self):
+        connect = job_store.connect
+
+        def no_wait(state):
+            db = connect(state)
+            db.execute("PRAGMA busy_timeout=0")
+            return db
+
+        with closing(self.connect()) as writer, patch.object(job_store, "connect", side_effect=no_wait):
+            writer.execute("BEGIN EXCLUSIVE")
+            try:
+                status, headers, body = self.http("POST", "/v1/responses", {"input": "test"})
+                self.assertEqual((status, body["error"]["code"]), (503, "scheduler_busy"))
+                self.assertIn("Retry-After", headers)
+            finally:
+                writer.rollback()
+        inference = self.http("GET", "/api/v1/status")[2]["inference"]
+        self.assertEqual((inference["waiting_requests"], inference["active_requests"]), (0, 0))
+
+    def test_reference_cleanup_contention_does_not_stop_the_worker(self):
+        boot = "fixture"
+        (self.path / "chat-warmed-boot").write_text(boot)
+        with (closing(self.connect()) as db, closing(self.connect()) as writer,
+              patch.object(worker, "STATE", self.path),
+              patch.object(worker.power_drain, "boot_id", return_value=boot),
+              patch.object(worker.time, "sleep", side_effect=StopIteration("worker reached idle wait"))):
+            db.execute("PRAGMA busy_timeout=0")
+            writer.execute("BEGIN IMMEDIATE")
+            try:
+                with self.assertRaisesRegex(StopIteration, "worker reached idle wait"):
+                    worker.process_jobs(db, Event())
+            finally:
+                writer.rollback()
+            self.assertFalse(db.in_transaction)
 
     def test_only_chat_template_step_overflow_is_reported_as_context_overflow(self):
         class Upstream(BaseHTTPRequestHandler):
@@ -225,6 +265,155 @@ class SchedulerTest(unittest.TestCase):
             with patch.object(model_api, "CHAT_WAIT", 0):
                 self.assertEqual(self.http("POST", "/v1/responses", {"model": alt, "input": "test"})[0], 503)
         self.assertEqual(switched, [alt, CHAT_MODEL])
+
+    def test_inference_allocation_exposes_switch_target_and_traces_chat_phases(self):
+        alt = "fixture-q4"
+        weights = self.path / "weights.gguf"
+        weights.touch()
+        (self.path / "chat-profiles.json").write_text(json.dumps({
+            alt: {"weights": [str(weights)], "kv_disk": str(self.path / "q4-kv")},
+        }))
+        switching, loaded, serving, finished, logged = (Event() for _ in range(5))
+        lines = []
+
+        def switch(name):
+            switching.set()
+            loaded.wait(3)
+            select_chat(self.path, name)
+
+        def proxy(handler, body):
+            serving.set()
+            finished.wait(3)
+            handler.reply(200, "test")
+
+        def record(line):
+            if line.startswith("chat_request "):
+                lines.append(json.loads(line.removeprefix("chat_request ")))
+                logged.set()
+
+        self.server = self.enterContext(model_api.create_server(self.path, self.connect, port=0, switch_chat=switch))
+        thread = Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        activity = {"phase": "prefill"}
+        with (patch.object(self.server.RequestHandlerClass, "proxy", new=proxy),
+              patch.object(self.server, "inference_activity", return_value=activity) as prefill,
+              patch.object(model_api.sys.stdout, "write", side_effect=record),
+              ThreadPoolExecutor(max_workers=1) as pool):
+            request = pool.submit(self.http, "POST", "/v1/responses", {"model": alt, "input": "private text"})
+            try:
+                self.assertTrue(switching.wait(2))
+                status = self.http("GET", "/api/v1/status")[2]
+                wait = status["allocation"]
+                self.assertEqual(wait["phase"], "switching")
+                self.assertEqual(wait["model"], alt)
+                self.assertGreaterEqual(wait["elapsed_seconds"], 0)
+                self.assertEqual(status["inference"]["selected_model"], CHAT_MODEL)
+                self.assertEqual(status["inference"]["active_requests"], 1)
+                self.assertIsNone(status["inference"]["activity"])
+                prefill.assert_not_called()
+                loaded.set()
+                self.assertTrue(serving.wait(2))
+                status = self.http("GET", "/api/v1/status")[2]
+                self.assertEqual(status["allocation"], {"kind": "inference", "model": alt, "phase": "serving"})
+                self.assertEqual(status["inference"]["selected_model"], alt)
+                self.assertEqual(status["inference"]["activity"], activity)
+            finally:
+                loaded.set()
+                finished.set()
+            self.assertEqual(request.result()[0], 200)
+            self.assertTrue(logged.wait(2))
+        self.assertEqual(len(lines), 1)
+        trace = lines[0]
+        self.assertEqual(set(trace), {
+            "request_id", "model", "accepted_at", "admitted_after_s", "serving_after_s",
+            "elapsed_s", "switched", "status", "outcome",
+        })
+        self.assertEqual((trace["model"], trace["switched"], trace["status"], trace["outcome"]),
+                         (alt, True, 200, "response"))
+        self.assertRegex(trace["request_id"], r"^[0-9a-f]{32}$")
+        self.assertLessEqual(0, trace["admitted_after_s"])
+        self.assertLess(trace["admitted_after_s"], trace["serving_after_s"])
+        self.assertLessEqual(trace["serving_after_s"], trace["elapsed_s"])
+
+    def test_chat_round_prefers_the_oldest_request_for_the_loaded_model(self):
+        alt = "fixture-q4"
+        pending = {"cold": alt, "warm": CHAT_MODEL, "later": CHAT_MODEL}
+        self.assertEqual(model_api.choose_chat(pending, CHAT_MODEL), "warm")
+        self.assertEqual(model_api.choose_chat(pending, "unrelated-profile"), "cold")
+
+    def test_managed_chat_drains_the_round_before_admitting_new_arrivals(self):
+        alt = "fixture-q4"
+        weights = self.path / "weights.gguf"
+        weights.touch()
+        (self.path / "chat-profiles.json").write_text(json.dumps({
+            alt: {"weights": [str(weights)], "kv_disk": str(self.path / "q4-kv")},
+        }))
+        self.server = self.enterContext(model_api.create_server(
+            self.path, self.connect, port=0, switch_chat=lambda name: select_chat(self.path, name),
+        ))
+        thread = Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        order = []
+        gates = {"active": Event(), "warm": Event()}
+        started = {name: Event() for name in gates}
+
+        def proxy(handler, body):
+            request = json.loads(body)
+            name = request["input"]
+            order.append(name)
+            if name in gates:
+                started[name].set()
+                gates[name].wait(4)
+            handler.reply(200, selected_chat(self.path))
+
+        def wait_for_queue(size):
+            deadline = time.monotonic() + 2
+            while time.monotonic() < deadline:
+                inference = self.http("GET", "/api/v1/status")[2]["inference"]
+                if inference["waiting_requests"] == size:
+                    self.assertEqual(inference["active_requests"], 1)
+                    return
+                time.sleep(.02)
+            self.fail(f"Expected {size} waiting chat requests")
+
+        with patch.object(self.server.RequestHandlerClass, "proxy", new=proxy):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                def queue(name, model=CHAT_MODEL):
+                    return pool.submit(self.http, "POST", "/v1/responses", {"model": model, "input": name})
+
+                active = queue("active")
+                try:
+                    self.assertTrue(started["active"].wait(2))
+                    with closing(HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)) as abandoned:
+                        abandoned.request("POST", "/v1/responses", json.dumps({"model": alt, "input": "abandoned"}),
+                                          {"Content-Type": "application/json"})
+                        wait_for_queue(1)
+                    wait_for_queue(0)
+                    cold = queue("cold", alt)
+                    wait_for_queue(1)
+                    with patch.object(model_api, "MAX_PENDING_CHATS", 1):
+                        status, _, error = self.http("POST", "/v1/responses", {"model": CHAT_MODEL, "input": "extra"})
+                        self.assertEqual((status, error["error"]["code"]), (429, "chat_queue_full"))
+                    warm = queue("warm")
+                    wait_for_queue(2)
+                    gates["active"].set()
+                    self.assertTrue(started["warm"].wait(2))
+                    self.assertEqual(order, ["active", "warm"])
+                    later = queue("later")
+                    wait_for_queue(2)
+                    gates["warm"].set()
+                    self.assertEqual(cold.result()[2]["error"]["message"], alt)
+                    self.assertEqual(later.result()[2]["error"]["message"], CHAT_MODEL)
+                    self.assertEqual(order, ["active", "warm", "cold", "later"])
+                    self.assertEqual(active.result()[0], 200)
+                    self.assertEqual(warm.result()[0], 200)
+                finally:
+                    for gate in gates.values():
+                        gate.set()
 
     def test_chat_switch_recovers_when_systemd_stop_times_out(self):
         timeout = worker.subprocess.TimeoutExpired("systemctl stop", 40)

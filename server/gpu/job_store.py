@@ -37,9 +37,34 @@ class MissingReference(ValueError):
 
 
 def connect(state):
+    """Open the initialized store without running migrations in request handlers."""
+    return _open_database(state, "rw")
+
+
+def initialize(state):
+    """Create or upgrade the database before serving requests."""
     state.mkdir(parents=True, mode=0o700, exist_ok=True)
-    db = sqlite3.connect(state / "jobs.sqlite3", timeout=5)
+    db = _open_database(state, "rwc")
+    try:
+        setup(db)
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def _open_database(state, mode):
+    uri = (state / "jobs.sqlite3").absolute().as_uri()
+    db = sqlite3.connect(f"{uri}?mode={mode}", uri=True)
     db.row_factory = sqlite3.Row
+    return db
+
+
+def is_busy(error):
+    return getattr(error, "sqlite_errorname", "").startswith("SQLITE_BUSY")
+
+
+def setup(db):
     db.execute("""
         CREATE TABLE IF NOT EXISTS jobs (
             id TEXT PRIMARY KEY, prompt TEXT NOT NULL, seed INTEGER NOT NULL,
@@ -73,7 +98,6 @@ def connect(state):
         WHEN EXISTS (SELECT 1 FROM power_drains WHERE state != 'rolled_back')
         BEGIN SELECT RAISE(ABORT, 'Shutdown in progress'); END;
     """)
-    return db
 
 
 def draining(db):

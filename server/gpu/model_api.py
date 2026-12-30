@@ -4,13 +4,17 @@ import fcntl
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
+import os
 import select
 import socket
 import sqlite3
 import subprocess
-from threading import Event, Lock
+import sys
+from threading import Condition, Event
 import time
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import dexter_api
 import job_store
@@ -22,23 +26,100 @@ from runtime import (
 )
 import side_queue
 
+
+def chat_limit(name, default, *, count=False):
+    key = f"STEELBLOOM_CHAT_{name}"
+    raw = os.environ.get(key, default)
+    try:
+        if count:
+            value = int(raw)
+            if value > 0:
+                return value
+        else:
+            value = float(raw)
+            if math.isfinite(value) and value >= 0:
+                return value
+    except ValueError:
+        pass
+    expected = "a positive integer" if count else "a finite non-negative number of seconds"
+    raise ValueError(f"{key} must be {expected}")
+
+
 GATE_PORT = 18198
 MAX_BODY = 32 * 1024 * 1024
-CHAT_WAIT = 25
+CHAT_WAIT = chat_limit("WAIT_SECONDS", 120)
+MAX_PENDING_CHATS = chat_limit("MAX_PENDING", 16, count=True)
+# Fallback for disconnects and lease changes outside this process, which cannot notify admission.
+QUEUE_POLL_SECONDS = .25
 MAX_WINDOW_BODY = 64 * 1024
 MAX_UPSTREAM_ERROR = 64 * 1024
 TEMPLATE_STEP_OVERFLOW = "chat template error: template execution step limit exceeded"
 
 
+def choose_chat(pending, selected):
+    """Finish the selected profile's group, then start the oldest remaining request."""
+    for request, model in pending.items():
+        if model == selected:
+            return request
+    return next(iter(pending), None)
+
+
+class ChatRequest:
+    """Track only scheduling and transport metadata for a queued chat."""
+
+    def __init__(self, model):
+        self.model = model
+        self.request_id = uuid4().hex
+        self.accepted_at = time.time()
+        self.accepted = time.monotonic()
+        self.admitted = None
+        self.serving = None
+        self.switched = False
+        self.status = None
+        self.outcome = None
+
+    def allocation(self):
+        result = {"kind": "inference", "model": self.model, "phase": "serving"}
+        if self.switched and self.serving is None:
+            result.update(phase="switching", elapsed_seconds=time.monotonic() - self.admitted)
+        return result
+
+    def finish(self):
+        outcome = self.outcome
+        if outcome is None:
+            if self.status is None:
+                outcome = "no_response"
+            else:
+                outcome = "http_error" if self.status >= 400 else "response"
+        event = {
+            "request_id": self.request_id,
+            "model": self.model,
+            "accepted_at": self.accepted_at,
+            "admitted_after_s": self.admitted - self.accepted if self.admitted is not None else None,
+            "serving_after_s": self.serving - self.accepted if self.serving is not None else None,
+            "elapsed_s": time.monotonic() - self.accepted,
+            "switched": self.switched,
+            "status": self.status,
+            "outcome": outcome,
+        }
+        sys.stdout.write("chat_request " + json.dumps(event, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+
 def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_action=None):
     quiescing = Event()
-    inference_lock = Lock()
-    pending = set()
-    streams = set()
+    admission = Condition()
+    current_round = {}
+    pending = {}
+    active = None
 
-    def inference_count():
-        with inference_lock:
-            return len(pending), len(streams)
+    def inference_count(*, include_allocation=False):
+        with admission:
+            waiting = len(current_round) + len(pending)
+            streams = int(active is not None)
+            if include_allocation:
+                return waiting, streams, active.allocation() if active is not None else None
+            return waiting, streams
 
     def ninfer_health(model):
         try:
@@ -77,6 +158,8 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
         return None
 
     class Handler(BaseHTTPRequestHandler):
+        chat_request = None
+
         def setup(self):
             super().setup()
             self.connection.settimeout(30)
@@ -95,7 +178,7 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
             self.send_header("X-Steelbloom-Scheduler", "/api/v1/status")
             if not retry:
                 self.send_header("x-should-retry", "false")
-            elif status == 503:
+            elif status in (429, 503):
                 self.send_header("Retry-After", "3")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -175,6 +258,7 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
         do_DELETE = do_PATCH
 
         def forward(self, body):
+            nonlocal active
             target = self.headers.get("X-Steelbloom-Interrupt")
             window_target = self.headers.get("X-Steelbloom-Window")
             if body is not None and (target is not None or window_target is not None):
@@ -186,23 +270,13 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
                     self.interactive_turn(body, window_target if target is None else target, auto=target is None)
                 return
             if body is None:
-                self.schedule(body)
+                self.schedule(None)
                 return
-            with inference_lock:
-                pending.add(self)
-            try:
-                self.schedule(body)
-            finally:
-                with inference_lock:
-                    pending.discard(self)
-                    streams.discard(self)
 
-        def schedule(self, body):
-            requested = None
-            if body is not None and switch_chat:
+            requested = CHAT_MODEL
+            if switch_chat:
                 try:
-                    data = json.loads(body)
-                    requested = data.get("model", CHAT_MODEL)
+                    requested = json.loads(body).get("model", CHAT_MODEL)
                     if not isinstance(requested, str):
                         raise ValueError()
                 except (AttributeError, UnicodeError, ValueError, RecursionError):
@@ -211,66 +285,137 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
                 if requested != CHAT_MODEL and requested not in chat_profiles(state):
                     self.reply(404, "Unknown inference profile", code="unknown_model", retry=False)
                     return
-            deadline = time.monotonic() + (CHAT_WAIT if body is not None else 0)
-            with closing(connect()) as db, (state / "inference.lock").open("a") as lease:
-                while True:
-                    if quiescing.is_set():
-                        self.reply(503, "GPU gateway is updating")
-                        return
-                    if job_store.draining(db):
-                        self.reply(503, "Shutdown in progress", code="power_draining", retry=False)
-                        return
-                    if job_store.next_job(db) is None and take_shared(lease):
-                        selected, engine = selected_profile(state)
-                        switching = requested is not None and (
-                            requested != selected or
-                            (engine == "ninfer" and not ninfer_health(selected)["ready"])
-                        )
-                        if switching:
-                            fcntl.flock(lease, fcntl.LOCK_UN)
-                            if not take_exclusive(lease, 0):
-                                time.sleep(.25)
-                                if time.monotonic() < deadline and not self.disconnected():
-                                    continue
-                                self.reply(503, "The GPU is reserved by the scheduler", code="gpu_busy")
-                                return
-                        # Admission may have changed while acquiring the shared lease.
-                        if not job_store.draining(db) and job_store.next_job(db) is None:
-                            if dexter_api.recovery_pending(state):
-                                self.reply(503, "The chat runtime is recovering after a Dexter step",
-                                           code="chat_recovering")
-                                return
-                            if body is not None:
-                                with inference_lock:
-                                    pending.remove(self)
-                                    streams.add(self)
-                            if switching:
-                                try:
-                                    switch_chat(requested)
-                                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-                                    self.reply(503, str(error), code="model_switch_failed", retry=False)
-                                    return
-                            if body is None and engine == "ninfer":
-                                health = ninfer_health(selected)
-                                jobs_api.respond(self, 200 if health["ready"] else 503, health)
-                            else:
-                                self.proxy(body)
+
+            with admission:
+                full = len(current_round) + len(pending) >= MAX_PENDING_CHATS
+                if not full:
+                    trace = ChatRequest(requested)
+                    self.chat_request = trace
+                    deadline = trace.accepted + CHAT_WAIT if CHAT_WAIT else None
+                    pending[self] = requested
+            if full:
+                self.reply(429, "The chat queue is full", code="chat_queue_full")
+                return
+            try:
+                self.schedule(body, requested, deadline)
+            finally:
+                with admission:
+                    current_round.pop(self, None)
+                    pending.pop(self, None)
+                    if active is trace:
+                        active = None
+                    admission.notify_all()
+                self.chat_request = None
+                trace.finish()
+
+        def eligible(self, selected, deadline):
+            # Called under admission before probing the GPU and again when committing the slot.
+            return (active is None and (deadline is None or time.monotonic() < deadline)
+                    and choose_chat(current_round or pending, selected) is self)
+
+        def schedule(self, body, requested=None, deadline=None):
+            # A health probe always gets one immediate lease attempt, outside the chat queue.
+            try:
+                with closing(connect()) as db, (state / "inference.lock").open("a") as lease:
+                    while True:
+                        if quiescing.is_set():
+                            self.reply(503, "GPU gateway is updating")
                             return
-                        fcntl.flock(lease, fcntl.LOCK_UN)
+                        if body is not None and self.disconnected():
+                            return
+                        if deadline is not None and time.monotonic() >= deadline:
+                            break
+                        turn = True
+                        if body is not None:
+                            with admission:
+                                if active is not None:
+                                    if deadline is None:
+                                        break
+                                    admission.wait(min(QUEUE_POLL_SECONDS, deadline - time.monotonic()))
+                                    continue
+                            selected = selected_chat(state)
+                            with admission:
+                                turn = self.eligible(selected, deadline)
+                        if turn:
+                            if job_store.draining(db):
+                                self.reply(503, "Shutdown in progress", code="power_draining", retry=False)
+                                return
+                            if job_store.next_job(db) is None and take_shared(lease):
+                                if self.serve_with_lease(db, lease, body, requested, deadline):
+                                    return
+                                fcntl.flock(lease, fcntl.LOCK_UN)
+                        if deadline is None or time.monotonic() >= deadline:
+                            break
+                        with admission:
+                            admission.wait(min(QUEUE_POLL_SECONDS, deadline - time.monotonic()))
+            except sqlite3.OperationalError as error:
+                if not job_store.is_busy(error):
+                    raise
+                self.reply(503, "The scheduler's state store is busy", code="scheduler_busy")
+                return
+            self.reply(503, "The GPU is reserved by the scheduler", code="gpu_busy")
+
+        def serve_with_lease(self, db, lease, body, requested, deadline):
+            """Recheck the winner after taking the GPU lease. Never wait in the queue holding it."""
+            nonlocal active, current_round, pending
+            selected, engine = selected_profile(state)
+            switching = requested is not None and switch_chat is not None and (
+                requested != selected or
+                (engine == "ninfer" and not ninfer_health(selected)["ready"])
+            )
+            if switching:
+                fcntl.flock(lease, fcntl.LOCK_UN)
+                if not take_exclusive(lease, 0) or selected_profile(state) != (selected, engine):
+                    return False
+
+            if quiescing.is_set() or job_store.draining(db) or job_store.next_job(db) is not None:
+                return False
+            if dexter_api.recovery_pending(state):
+                self.reply(503, "The chat runtime is recovering after a Dexter step", code="chat_recovering")
+                return True
+            if body is not None:
+                with admission:
+                    if not self.eligible(selected, deadline):
+                        return False
+                    # Freeze membership at the first grant. Later arrivals cannot extend this round.
+                    if not current_round:
+                        current_round, pending = pending, {}
+                    del current_round[self]
+                    trace = self.chat_request
+                    trace.admitted = time.monotonic()
+                    trace.switched = switching
+                    if not switching:
+                        trace.serving = trace.admitted
+                    active = trace
+                if self.disconnected():
+                    return True
+                if switching:
+                    try:
+                        switch_chat(requested)
+                    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                        self.reply(503, str(error), code="model_switch_failed", retry=False)
+                        return True
                     if self.disconnected():
-                        return
-                    if time.monotonic() >= deadline:
-                        self.reply(503, "The GPU is reserved by the scheduler", code="gpu_busy")
-                        return
-                    time.sleep(.25)
+                        return True
+                    with admission:
+                        trace.serving = time.monotonic()
+            if body is None and engine == "ninfer":
+                health = ninfer_health(selected)
+                jobs_api.respond(self, 200 if health["ready"] else 503, health)
+            else:
+                self.proxy(body)
+            return True
 
         def disconnected(self):
             if not select.select([self.connection], [], [], 0)[0]:
                 return False
             try:
-                return self.connection.recv(1, socket.MSG_PEEK) == b""
+                disconnected = self.connection.recv(1, socket.MSG_PEEK) == b""
             except OSError:
-                return True
+                disconnected = True
+            if disconnected and self.chat_request is not None:
+                self.chat_request.outcome = "disconnected"
+            return disconnected
 
         def interactive_turn(self, body, target, *, auto=False):
             key = self.headers.get("Idempotency-Key", "")
@@ -394,7 +539,13 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
                         self.wfile.write(chunk)
                         self.wfile.flush()
                 except (OSError, HTTPException):
-                    pass
+                    if self.chat_request is not None:
+                        self.chat_request.outcome = "stream_interrupted"
+
+        def send_response(self, code, message=None):
+            super().send_response(code, message)
+            if self.chat_request is not None:
+                self.chat_request.status = code
 
         def log_message(self, *_args):
             pass

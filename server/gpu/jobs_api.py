@@ -392,7 +392,7 @@ def dispatch(handler, connect, quiescing, inference_count):
     except Problem as error:
         problem_response(handler, error)
     except sqlite3.OperationalError as error:
-        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+        if not job_store.is_busy(error):
             raise
         problem_response(handler, Problem(503, "scheduler_busy", "The scheduler's state store is busy"))
     except (BrokenPipeError, ConnectionResetError):
@@ -437,22 +437,22 @@ def route(handler, connect, quiescing, inference_count):
                     print(f"Estimate unavailable: {type(error).__name__}", flush=True)
             turn = db.execute("SELECT state FROM side_turns WHERE state IN ('waiting','ready','streaming')").fetchone()
             interactive = turn["state"] if turn else None
-            pending, streams = inference_count()
+            pending, streams, chat_allocation = inference_count(include_allocation=True)
             inference = inference_status(handler.server.gpu_state)
             window = (side_queue.auto_status(db, active["id"], inference["selected_model"])
                       if active and inference["engine"] == "seppia" else None)
-            activity = handler.server.inference_activity() if streams or interactive == "streaming" else None
+            chat_serving = chat_allocation is not None and chat_allocation["phase"] == "serving"
+            activity = handler.server.inference_activity() if chat_serving or interactive == "streaming" else None
             dexter = handler.server.dexter_active.is_set()
             action_recovering = handler.server.action_recovering()
-            allocation = None
             if dexter:
                 allocation = {"kind": "action", "model": handler.server.dexter_model, "phase": "serving"}
             elif active is not None:
                 allocation = {"kind": "inference" if interactive in ("ready", "streaming") else "job",
                               "model": inference["selected_model"] if interactive in ("ready", "streaming") else active["model"],
                               "job_id": active["id"], "phase": active["phase"]}
-            elif streams:
-                allocation = {"kind": "inference", "model": inference["selected_model"], "phase": "serving"}
+            else:
+                allocation = chat_allocation
             respond(handler, 200, {
                 "ready": ready, "draining": draining, "queued": queued, "capacity": job_store.MAX_QUEUED,
                 "active_job": active, "active_job_estimate": estimate, "allocation": allocation,

@@ -12,6 +12,7 @@ import subprocess
 import sys
 from threading import Thread
 import time
+import traceback
 import uuid
 from urllib.request import Request, urlopen
 
@@ -32,6 +33,7 @@ HERE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("STEELBLOOM_GPU_STATE", "~/.local/state/steelbloom/gpu")).expanduser()
 COMFY = "steelbloom-comfyui.service"
 COMFY_URL = "http://127.0.0.1:8188"
+COMFY_READY_SECONDS = 45
 MIN_RENDER_BETWEEN_TURNS = 15
 NINFER_START_SECONDS = 150
 
@@ -103,6 +105,13 @@ def wait_for(probe, seconds, description):
 
 def chat_probe(profile):
     model, engine = profile
+    if engine == "llamacpp":
+        props = request(CHAT_URL + "/props")
+        slots = request(CHAT_URL + "/slots")
+        ready = props.get("model_alias") == model and isinstance(slots, list) and bool(slots)
+        states = [slot.get("is_processing") for slot in slots] if ready else []
+        ready = ready and all(type(value) is bool for value in states)
+        return {"ready": ready, "idle": ready and not any(states)}
     payload = request(CHAT_URL + chat_probe_path(engine))
     return chat_health(model, engine, payload)
 
@@ -143,6 +152,7 @@ def comfy_idle():
 
 def switch_chat_profile(requested):
     """Replace the managed chat process while the gateway owns the GPU lease."""
+    started_at = time.monotonic()
     previous, _ = selected_profile(STATE)
     was_running = active(CHAT_UNIT)
     if previous == requested and was_running:
@@ -151,15 +161,20 @@ def switch_chat_profile(requested):
     original = chat_settings(STATE)
     if was_running:
         wait_for(chat_idle, 15, "The current chat profile is still busy")
+    idle_at = time.monotonic()
+    if was_running:
         park_chat_cache()
+    parked_at = time.monotonic()
 
     selection_changed = False
     try:
         if was_running:
             unit("stop", CHAT_UNIT)
+        stopped_at = time.monotonic()
         if previous != requested:
             select_chat(STATE, requested)
             selection_changed = True
+        launch_at = time.monotonic()
         unit("start", CHAT_UNIT)
         wait_chat_ready(70, f"Chat profile {requested} did not become ready")
     except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired) as error:
@@ -175,6 +190,14 @@ def switch_chat_profile(requested):
         except (OSError, KeyError, RuntimeError, subprocess.TimeoutExpired) as rollback:
             raise RuntimeError(f"Chat profile switch failed and rollback could not finish: {rollback}") from error
         raise RuntimeError(f"Could not load {requested}: {error}") from error
+    ready_at = time.monotonic()
+    print(
+        f"chat_switch from={previous} to={requested}"
+        f" total_s={ready_at - started_at:.3f} idle_s={idle_at - started_at:.3f}"
+        f" park_s={parked_at - idle_at:.3f} stop_s={stopped_at - parked_at:.3f}"
+        f" select_s={launch_at - stopped_at:.3f} start_s={ready_at - launch_at:.3f}",
+        flush=True,
+    )
 
 
 def restore_dexter_chat():
@@ -475,8 +498,18 @@ def execute(db, job):
             return
         was_running = active(COMFY)
         prior_comfy = unit_identity(COMFY) if was_running else None
-        if was_running and not comfy_idle():
-            raise RuntimeError("ComfyUI has active or queued work")
+        if was_running:
+            def comfy_ready():
+                if prior_comfy != unit_identity(COMFY):
+                    raise RuntimeError("ComfyUI changed during admission")
+                if not comfy_idle():
+                    raise RuntimeError("ComfyUI has active or queued work")
+                return True
+
+            wait_for(comfy_ready, COMFY_READY_SECONDS, "ComfyUI did not become ready for admission")
+            if job_store.cancellation_requested(db, job_id):
+                job_store.complete_cancellation(db, job_id, chat_was_running)
+                return
         if chat_was_running:
             prior_chat = unit_identity(CHAT_UNIT)
             wait_for(chat_idle, 25, "The chat runtime still has active requests")
@@ -508,7 +541,7 @@ def execute(db, job):
             raise RuntimeError("ComfyUI changed during admission")
         with db:
             db.execute("UPDATE job_control SET comfy_identity=? WHERE job_id=?", (identity, job_id))
-        wait_for(comfy_idle, 45, "ComfyUI failed to become idle and ready")
+        wait_for(comfy_idle, COMFY_READY_SECONDS, "ComfyUI failed to become idle and ready")
         start_media(db, job)
     except Exception as exc:
         update(db, job_id, state="restoring", error=str(exc))
@@ -578,7 +611,7 @@ def run():
     # systemd owns the daemon. The lock also rejects accidental manual duplication.
     with (STATE / "worker.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with closing(connect()) as db, create_server(
+        with closing(job_store.initialize(STATE)) as db, create_server(
             STATE, connect, switch_chat=switch_chat_profile, run_action=run_dexter
         ) as api:
             job_store.enable_queue(db)
@@ -643,7 +676,12 @@ def process_jobs(db, quiescing):
                 time.sleep(10)
             continue
         if not replacing and time.monotonic() >= next_cleanup:
-            media_refs.garbage_collect(db)
+            try:
+                media_refs.garbage_collect(db)
+            except sqlite3.OperationalError as error:
+                if not job_store.is_busy(error):
+                    raise
+                print("Skipping reference cleanup while the state store is busy", flush=True)
             next_cleanup = time.monotonic() + 600
         if job is None or (replacing and job["state"] == "queued"):
             if replacing:
@@ -742,8 +780,12 @@ def main():
 
     if args.action == "run":
         STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
-        return run()
-    with closing(connect()) as db:
+        try:
+            return run()
+        except sqlite3.Error:
+            traceback.print_exc()
+            return 1
+    with closing(job_store.initialize(STATE)) as db:
         if args.action == "artifact":
             with job_store.artifact_path(db, get_job(db, args.id)).open("rb") as source:
                 shutil.copyfileobj(source, sys.stdout.buffer)

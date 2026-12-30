@@ -18,8 +18,10 @@ type Job = { id: string; model: string; phase: string; kind: string; state: stri
 type Status = {
   active_job?: Job | null
   active_job_estimate?: Estimate | null
+  allocation?: { kind: string; model: string; phase?: string; elapsed_seconds?: number } | null
   inference?: {
     selected_model?: string
+    waiting_requests?: number
     automatic_window?: { available: boolean } | null
     activity?: { phase: string; prompt_tokens: number; prefill_done: number; prefill_total: number
       cached_tokens: number | null } | null
@@ -36,17 +38,33 @@ const phases: Record<string, string> = {
 }
 const kinds: Record<string, string> = { video: "Видео", image: "Изображение" }
 
-function renderStatus(status: Status) {
+function renderStatus(status: Status, sessionModel?: string) {
   const job = status.active_job
   const activity = status.inference?.activity
+  const allocation = status.allocation
+  const chatModel = allocation?.kind === "inference" ? allocation.model : undefined
+  const otherModel = chatModel && sessionModel && chatModel !== sessionModel
+  const waiting = status.inference?.waiting_requests ?? 0
+  const queue = waiting > 0 ? ` · ждут допуска ${waiting}` : ""
+  if (chatModel && allocation?.phase === "switching") {
+    const elapsed = allocation.elapsed_seconds === undefined
+      ? ""
+      : ` · ${Math.floor(allocation.elapsed_seconds)} с`
+    return `GPU · переключение на ${chatModel}${elapsed}${queue}`
+  }
   if (activity?.phase === "prefill") {
-    if (!activity.prefill_total) return "Префилл на сервере · подготовка контекста"
+    const owner = otherModel ? `GPU занята · другая LLM · ${chatModel} · ` : ""
+    if (!activity.prefill_total) return `${owner}Префилл на сервере · подготовка контекста${queue}`
     const progress = `${activity.prefill_done.toLocaleString("ru-RU")} / ${activity.prefill_total.toLocaleString("ru-RU")} ток.`
-    return activity.cached_tokens === 0
+    const prefill = activity.cached_tokens === 0
       ? `Префилл с нуля · ${progress}`
       : `Префилл · ${progress} · из кэша ${activity.cached_tokens?.toLocaleString("ru-RU") ?? "—"}`
+    return `${owner}${prefill}${queue}`
   }
-  if (!job) return ""
+  if (chatModel && (otherModel || !job)) {
+    return `GPU занята · ${otherModel ? "другая LLM · " : "LLM · "}${chatModel}${queue}`
+  }
+  if (!job) return waiting > 0 ? `GPU · ждут допуска ${waiting}` : ""
   const kind = kinds[job.kind] ?? "Задача"
   if (job.cancel_requested) return `${kind} · отмена · ${job.model}`
   const header = `${kind} · ${phases[job.phase] ?? job.phase} · ${job.model}`
@@ -92,7 +110,10 @@ export default Plugin.define({
       } catch {
         if (!stopped) setStatus({})
       }
-      if (!stopped) timer = setTimeout(poll, status().active_job ? 2000 : 5000)
+      const current = status()
+      if (!stopped) timer = setTimeout(
+        poll, current.active_job || current.allocation || current.inference?.waiting_requests ? 2000 : 5000,
+      )
     }
     void poll()
     async function cancel(job: Job) {
@@ -211,24 +232,27 @@ export default Plugin.define({
     }))
     const unregister = context.ui.slot({
       prepend: "session.composer.top",
-      render: () => (
-        <Show when={status().active_job || status().inference?.activity}>
-          <box flexDirection="row" gap={1}>
-            <text fg={context.theme.text.base} flexShrink={1} wrapMode="none" truncate>{renderStatus(status())}
-              {waitingForAnswer() && !status().inference?.activity ? " · чат ждёт ответа" : ""}
-            </text>
-            <Show when={status().active_job?.cancellable && !cancelling() ? status().active_job : undefined} keyed>
-              {(job) => (
-                <text fg="#f87171" flexShrink={0} onMouseUp={(event) => {
-                  if (event.button !== 0) return
-                  event.stopPropagation()
-                  void cancel(job)
-                }}>[Отменить]</text>
-              )}
-            </Show>
-          </box>
-        </Show>
-      ),
+      render: ({ sessionID }) => {
+        const label = () => renderStatus(status(), context.data.session.get(sessionID)?.model?.id)
+        return (
+          <Show when={label()}>
+            <box flexDirection="row" gap={1}>
+              <text fg={context.theme.text.base} flexShrink={1} wrapMode="none" truncate>{label()}
+                {waitingForAnswer() && !status().inference?.activity ? " · чат ждёт ответа" : ""}
+              </text>
+              <Show when={status().active_job?.cancellable && !cancelling() ? status().active_job : undefined} keyed>
+                {(job) => (
+                  <text fg="#f87171" flexShrink={0} onMouseUp={(event) => {
+                    if (event.button !== 0) return
+                    event.stopPropagation()
+                    void cancel(job)
+                  }}>[Отменить]</text>
+                )}
+              </Show>
+            </box>
+          </Show>
+        )
+      },
     })
     return () => {
       stopped = true

@@ -29,6 +29,14 @@ def installed(profile, engine):
         return bool(profile.get("kv_disk"))
     if not isinstance(profile.get("engine_home"), str) or not profile["engine_home"]:
         return False
+    if engine == "llamacpp":
+        binary = Path(profile["engine_home"]) / "llama-server"
+        projector = profile.get("projector")
+        cuda_lib = profile.get("cuda_lib")
+        return (len(weights) == 1 and os.access(binary, os.X_OK)
+                and isinstance(projector, str) and Path(projector).is_file()
+                and isinstance(cuda_lib, str) and (Path(cuda_lib) / "libcudart.so.12").is_file()
+                and type(profile.get("max_context")) is int and profile["max_context"] > 0)
     if "adapter" in profile:
         adapter = profile["adapter"]
         if not isinstance(adapter, str) or not Path(adapter).is_file():
@@ -44,7 +52,8 @@ def chat_profiles(state):
     """Reserve default and Seppia IDs even while their weights are unavailable."""
     profiles = {}
     reserved = {CHAT_MODEL}
-    for engine, filename in (("seppia", "chat-profiles.json"), ("ninfer", "ninfer-profiles.json")):
+    for engine, filename in (("seppia", "chat-profiles.json"), ("ninfer", "ninfer-profiles.json"),
+                             ("llamacpp", "llamacpp-profiles.json")):
         try:
             manifest = json.loads((state / filename).read_text())
         except FileNotFoundError:
@@ -78,7 +87,7 @@ def selected_profile(state):
     values = dict(line.split("=", 1) for line in settings.splitlines() if "=" in line)
     name = values.get("STEELBLOOM_MODEL_ID")
     engine = values.get("STEELBLOOM_ENGINE", "seppia")
-    if not name or engine not in ("seppia", "ninfer"):
+    if not name or engine not in ("seppia", "ninfer", "llamacpp"):
         raise RuntimeError("Invalid selected chat profile")
     return name, engine
 
@@ -115,7 +124,11 @@ def select_chat(state, name):
     values = {"STEELBLOOM_MODEL_ID": name, "STEELBLOOM_WEIGHTS": weights[0]}
     if "engine_home" in profile:
         values["STEELBLOOM_ENGINE_HOME"] = profile["engine_home"]
-    if profile.get("engine", "seppia") == "ninfer":
+    engine = profile.get("engine", "seppia")
+    if engine == "llamacpp":
+        values.update(STEELBLOOM_ENGINE=engine, STEELBLOOM_CHAT_MAX_CONTEXT=profile["max_context"],
+                      STEELBLOOM_LLAMA_PROJECTOR=profile["projector"], STEELBLOOM_LLAMA_CUDA_LIB=profile["cuda_lib"])
+    elif engine == "ninfer":
         values["STEELBLOOM_ENGINE"] = "ninfer"
         values["STEELBLOOM_NINFER_MAX_CONTEXT"] = profile["max_context"]
         values["STEELBLOOM_NINFER_VISION"] = int(profile.get("vision", False))
@@ -138,7 +151,8 @@ def select_chat(state, name):
         if any(c in value for c in ("\r", "\n", "\0")):
             raise RuntimeError(f"Invalid value in chat profile for {key}")
         if key in ("STEELBLOOM_WEIGHTS", "STEELBLOOM_ENGINE_HOME", "STEELBLOOM_KV_DISK",
-                   "STEELBLOOM_NINFER_ENGRAM", "STEELBLOOM_NINFER_ADAPTER", "STEELBLOOM_VRAM_BUDGET"):
+                   "STEELBLOOM_NINFER_ENGRAM", "STEELBLOOM_NINFER_ADAPTER", "STEELBLOOM_VRAM_BUDGET",
+                   "STEELBLOOM_LLAMA_PROJECTOR", "STEELBLOOM_LLAMA_CUDA_LIB"):
             value = json.dumps(value, ensure_ascii=False)
         lines.append(f"{key}={value}\n")
     write_chat_settings(state, "".join(lines))

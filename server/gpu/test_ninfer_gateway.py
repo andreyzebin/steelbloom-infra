@@ -72,7 +72,7 @@ class NInferGatewayTest(unittest.TestCase):
         def connect():
             return job_store.connect(state)
 
-        with closing(connect()) as db:
+        with closing(job_store.initialize(state)) as db:
             job_store.enable_queue(db)
         upstream = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Upstream))
         gateway = self.enterContext(model_api.create_server(state, connect, port=0, switch_chat=switch))

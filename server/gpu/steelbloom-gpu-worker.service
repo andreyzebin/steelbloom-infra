@@ -3,6 +3,7 @@ Description=Steelbloom GPU job worker
 
 [Service]
 EnvironmentFile=-%h/.local/state/steelbloom/gpu/interactive-windows.env
+EnvironmentFile=-%h/.local/state/steelbloom/gpu/chat-queue.env
 ExecStart=/usr/bin/python3 %h/.local/lib/steelbloom/gpu/current/worker.py run
 UMask=0077
 Restart=always

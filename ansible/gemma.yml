@@ -1,0 +1,61 @@
+---
+- name: Provision Gemma for the Steelbloom chat scheduler
+  hosts: steelbloom
+  gather_facts: true
+  vars:
+    gemma_home: "{{ ansible_facts.user_dir }}/tools/vision-review"
+    gemma_engine_root: "{{ ansible_facts.user_dir }}/llm-eval/qwen4/engine"
+    gemma_build: "{{ gemma_engine_root }}/llama-b13725"
+    gemma_cuda_lib: "{{ gemma_engine_root }}/cudart-llama-b13725-bin-ubuntu-cuda-12.8-x64"
+    gemma_revision: 501d13dba70e3c02b1b12c78fd9e6b08ad413960
+    gemma_weights_dir: "{{ gemma_home }}/gemma-4-12b-it/{{ gemma_revision }}"
+    gemma_weights: "{{ gemma_weights_dir }}/gemma-4-12B-it-Q4_0.gguf"
+    gemma_projector: "{{ gemma_weights_dir }}/mmproj-gemma-4-12B-it-Q8_0.gguf"
+    gemma_profile: gemma-4-12b-it-q4-0
+  tasks:
+    - name: Verify the local Gemma weights and projector
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        checksum_algorithm: sha256
+      loop:
+        - path: "{{ gemma_weights }}"
+          size: 7219673216
+          sha256: 3712b9bd32cae83a22f67ee7a4466d8d7a4f21646ac8a07d19bf9418e8767a70
+        - path: "{{ gemma_projector }}"
+          size: 158987648
+          sha256: 6b1088334bda27d7f293dcf426c0efaf1f1f20b65415ea354b695dbed9a0d65d
+      register: gemma_files
+
+    - name: Require the verified Gemma bundle
+      ansible.builtin.assert:
+        that:
+          - item.stat.size | default(0) == item.item.size
+          - item.stat.checksum | default('') == item.item.sha256
+      loop: "{{ gemma_files.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Verify the existing CUDA build
+      ansible.builtin.stat:
+        path: "{{ gemma_build }}/llama-server"
+        checksum_algorithm: sha256
+      register: gemma_binary
+
+    - name: Require the pinned launcher
+      ansible.builtin.assert:
+        that: gemma_binary.stat.checksum | default('') == '67c9720c53b35c5d43810592b6cfb246f8a9099144256c7581c1fc41cd9f2028'
+
+    - name: Verify CUDA discovery without loading weights
+      ansible.builtin.command:
+        argv: ["{{ gemma_build }}/llama-server", --list-devices]
+      environment:
+        LD_LIBRARY_PATH: "{{ gemma_build }}:{{ gemma_cuda_lib }}"
+      register: gemma_devices
+      changed_when: false
+      failed_when: gemma_devices.rc != 0 or 'CUDA0:' not in (gemma_devices.stdout + gemma_devices.stderr)
+
+    - name: Publish the Gemma profile after validating its artifacts
+      ansible.builtin.copy:
+        dest: "{{ ansible_facts.user_dir }}/.local/state/steelbloom/gpu/llamacpp-profiles.json"
+        mode: "0600"
+        content: "{{ {gemma_profile: {'engine': 'llamacpp', 'engine_home': gemma_build, 'cuda_lib': gemma_cuda_lib, 'weights': [gemma_weights], 'projector': gemma_projector, 'max_context': 32768, 'vision': true}} | to_nice_json }}\n"

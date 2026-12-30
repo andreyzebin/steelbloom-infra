@@ -41,7 +41,7 @@ class InteractiveWindowTest(unittest.TestCase):
         self.enterContext(patch.object(worker, "STATE", self.state))
         for module in (job_store, side_queue, worker):
             self.enterContext(patch.object(module, "time", self.clock))
-        self.db = self.enterContext(closing(job_store.connect(self.state)))
+        self.db = self.enterContext(closing(job_store.initialize(self.state)))
         job_store.submit(self.db, "render", "qwen_image", "fixture", 7, 240)
         job_store.update(self.db, "render", state="running", prompt_id="prompt")
         with self.db:

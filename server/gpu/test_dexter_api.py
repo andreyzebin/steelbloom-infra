@@ -83,7 +83,7 @@ class DexterTest(unittest.TestCase):
         self.enterContext(patch.object(worker, "park_chat_cache", lambda: self.actions.append("park")))
         self.enterContext(patch.object(worker, "unit", self.unit))
         self.ready = self.enterContext(patch.object(worker, "wait_chat_ready"))
-        self.db = self.enterContext(closing(job_store.connect(state)))
+        self.db = self.enterContext(closing(job_store.initialize(state)))
         job_store.enable_queue(self.db)
         self.gateway = self.enterContext(model_api.create_server(
             state, lambda: job_store.connect(state), port=0, switch_chat=lambda _: None, run_action=worker.run_dexter))

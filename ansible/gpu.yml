@@ -6,6 +6,7 @@
     gpu_home: "{{ ansible_facts.user_dir }}"
     gpu_install: "{{ gpu_home }}/.local/lib/steelbloom/gpu"
     gpu_assets_dir: "{{ playbook_dir }}/../server/gpu"
+    gpu_chat_queue_overrides: "{{ gpu_chat_queue | default({}) }}"
     gpu_version: >-
       {{
         (
@@ -30,7 +31,8 @@
           lookup('ansible.builtin.file', gpu_assets_dir + '/minimax-h3-video-turbo.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/qwen-image.json') +
           lookup('ansible.builtin.file', gpu_assets_dir + '/workflows.json') +
-          (gpu_auto_window_models | default(''))
+          (gpu_auto_window_models | default('')) +
+          (gpu_chat_queue_overrides | to_json(sort_keys=true))
         ) | hash('sha256')
       }}
     gpu_release: "{{ gpu_install }}/releases/{{ gpu_version }}"
@@ -46,6 +48,14 @@
     qwen_q4_engine_archive: "{{ gpu_home }}/llm-eval/qwen4/ista/seppia-archives/seppia-v0.8.6-linux-x86_64-cu134.tar.gz"
     qwen_q4_engine_cache: "{{ gpu_home }}/.cache/steelbloom/qwen4-gsq-q4-v086-kv"
   tasks:
+    - name: Validate chat queue configuration
+      ansible.builtin.assert:
+        that:
+          - gpu_chat_queue_overrides is mapping
+          - gpu_chat_queue_overrides.keys() | difference(['wait_seconds', 'max_pending']) | length == 0
+          - gpu_chat_queue_overrides.values() | map('string') | reject('match', '^[0-9]+([.][0-9]+)?$') | list | length == 0
+          - gpu_chat_queue_overrides.max_pending is not defined or (gpu_chat_queue_overrides.max_pending is integer and gpu_chat_queue_overrides.max_pending > 0)
+
     - name: Check existing model and ComfyUI installation
       ansible.builtin.stat:
         path: "{{ item }}"
@@ -173,6 +183,16 @@
         content: |
           STEELBLOOM_AUTO_WINDOW_MODELS={{ gpu_auto_window_models | default('') }}
 
+    - name: Configure chat queue overrides
+      ansible.builtin.copy:
+        dest: "{{ gpu_home }}/.local/state/steelbloom/gpu/chat-queue.env"
+        mode: "0600"
+        content: |
+          # Managed by Ansible. The worker supplies defaults for omitted values.
+          {% for item in gpu_chat_queue_overrides | dict2items | sort(attribute='key') %}
+          STEELBLOOM_CHAT_{{ item.key | upper }}={{ item.value }}
+          {% endfor %}
+
     - name: Generate a local Seppia administration key only once
       ansible.builtin.command:
         argv:
@@ -248,7 +268,7 @@
                     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as live:
                         with closing(sqlite3.connect(state / source.name)) as snapshot:
                             live.backup(snapshot)
-                with closing(worker.job_store.connect(state)) as database:
+                with closing(worker.job_store.initialize(state)) as database:
                     worker.job_store.enable_queue(database)
                     worker.job_store.next_job(database)
           - "{{ gpu_home }}/.local/state/steelbloom/gpu"

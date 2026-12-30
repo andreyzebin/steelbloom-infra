@@ -15,6 +15,7 @@ import worker
 class ChatRuntimeTest(unittest.TestCase):
     def setUp(self):
         self.state = Path(self.enterContext(TemporaryDirectory()))
+        job_store.initialize(self.state).close()
         self.enterContext(patch.object(worker, "STATE", self.state))
         self.binary = self.state / "ninfer-serve"
         self.binary.touch(mode=0o700)
@@ -182,6 +183,19 @@ class ChatRuntimeTest(unittest.TestCase):
         self.assertEqual(runtime.selected_profile(self.state), (runtime.CHAT_MODEL, "seppia"))
         self.assertTrue(worker.engines_idle())
         self.assertEqual(self.events.count(("park", runtime.CHAT_MODEL)), 1)
+
+    def test_media_admission_waits_for_existing_comfy_listener(self):
+        self.running.add(worker.COMFY)
+        with closing(job_store.connect(self.state)) as db:
+            job_store.submit(db, "render", "qwen_image", "fixture", 7, 240)
+            self.assertTrue(job_store.claim(db, "render"))
+            with (patch.object(worker, "comfy_idle", side_effect=[ConnectionRefusedError(), True, True]) as idle,
+                  patch.object(worker.time, "sleep"),
+                  patch.object(worker, "start_media") as start):
+                worker.execute(db, job_store.get_job(db, "render"))
+            self.assertEqual(idle.call_count, 3)
+            start.assert_called_once()
+            self.assertEqual(job_store.get_job(db, "render")["state"], "running")
 
     def test_ninfer_comfy_recovery_skips_park_and_disables_checkpoint(self):
         runtime.select_chat(self.state, "ninfer-test")

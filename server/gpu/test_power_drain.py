@@ -29,7 +29,7 @@ class PowerDrainTest(unittest.TestCase):
         account.pw_uid = os.getuid() + 1
         account.pw_gid = self.path.stat().st_gid
         self.idle = Mock(return_value=True)
-        self.db = self.enterContext(closing(self.connect()))
+        self.db = self.enterContext(closing(job_store.initialize(self.path)))
         self.stopping = Event()
         self.server = self.enterContext(gate.serve(self.path, self.connect, self.stopping, self.idle))
         self.assertIsNotNone(self.server)

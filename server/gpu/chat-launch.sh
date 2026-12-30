@@ -15,6 +15,13 @@ case "${STEELBLOOM_ENGINE:-seppia}" in
       --vram-budget "$STEELBLOOM_VRAM_BUDGET" --max-batch 1 --embed-host on \
       --drafter dflash2 --drafter-path "$root/dflash2" --default-effort off
     ;;
+  llamacpp)
+    export LD_LIBRARY_PATH="$STEELBLOOM_ENGINE_HOME:$STEELBLOOM_LLAMA_CUDA_LIB"
+    exec "$STEELBLOOM_ENGINE_HOME/llama-server" --model "$STEELBLOOM_WEIGHTS" \
+      --alias "$STEELBLOOM_MODEL_ID" --host 127.0.0.1 --port 18098 \
+      --mmproj "$STEELBLOOM_LLAMA_PROJECTOR" --device CUDA0 --n-gpu-layers all --fit off \
+      --ctx-size "$STEELBLOOM_CHAT_MAX_CONTEXT" --parallel 1 --jinja --slots
+    ;;
   ninfer)
     args=(--model-id "$STEELBLOOM_MODEL_ID" --host 127.0.0.1 --port 18098
           --max-context "$STEELBLOOM_NINFER_MAX_CONTEXT" --max-concurrency 1)
