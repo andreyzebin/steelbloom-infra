@@ -1,0 +1,43 @@
+---
+- name: Create a group reserved for the power account
+  ansible.builtin.group:
+    name: "{{ power_user }}"
+    system: true
+
+- name: Create the directory for installed system helpers
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+
+- name: Install the restricted login shell
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../server/poweroff.py"
+    dest: "{{ power_entry }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Allow exactly one power-off command with inhibitors respected
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/steelbloom-power
+    owner: root
+    group: root
+    mode: "0440"
+    content: |
+      steelbloom-power ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password --check-inhibitors=yes poweroff
+    validate: "/usr/sbin/visudo -cf %s"
+
+- name: Recreate the private scheduler socket directory on boot
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/steelbloom-power.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      d /run/steelbloom-power 2710 {{ ansible_user }} steelbloom-power -
+
+- name: Prepare the private scheduler socket directory now
+  ansible.builtin.command: /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/steelbloom-power.conf
+  changed_when: false

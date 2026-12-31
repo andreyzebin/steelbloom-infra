@@ -1,0 +1,12 @@
+[Unit]
+Description=Steelbloom local gateway and status panel
+Wants=steelbloom-power.service steelbloom-ssh-tunnel.service
+
+[Service]
+ExecStart=/usr/bin/python3 %h/repos/steelbloom-infra/laptop/local_gateway.py
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

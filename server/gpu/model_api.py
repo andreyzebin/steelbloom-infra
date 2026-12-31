@@ -112,6 +112,18 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
     current_round = {}
     pending = {}
     active = None
+    last_work = time.monotonic()
+
+    def mark_work():
+        nonlocal last_work
+        with admission:
+            last_work = time.monotonic()
+
+    def idle_seconds():
+        with admission:
+            if active is not None or current_round or pending:
+                return 0
+            return max(0, time.monotonic() - last_work)
 
     def inference_count(*, include_allocation=False):
         with admission:
@@ -225,7 +237,11 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
 
         def do_POST(self):
             if self.path == dexter_api.STEP and run_action is not None:
-                dexter_api.dispatch(self, state, quiescing, run_action)
+                mark_work()
+                try:
+                    dexter_api.dispatch(self, state, quiescing, run_action)
+                finally:
+                    mark_work()
                 return
             if self.path.startswith(jobs_api.PREFIX + "/"):
                 jobs_api.dispatch(self, connect, quiescing, inference_count)
@@ -304,6 +320,7 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
                     pending.pop(self, None)
                     if active is trace:
                         active = None
+                    mark_work()
                     admission.notify_all()
                 self.chat_request = None
                 trace.finish()
@@ -553,6 +570,7 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.quiescing = quiescing
     server.gpu_state = state
+    server.idle_seconds = idle_seconds
     server.dexter_active = Event()
     server.dexter_model = None
     server.action_catalog = lambda: dexter_api.catalog(state) if run_action is not None else []

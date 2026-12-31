@@ -607,6 +607,14 @@ def recover(db, job):
     )
 
 
+
+def automatic_idle(api, db):
+    threshold = int(os.environ.get("STEELBLOOM_AUTO_OFF_SECONDS", "0"))
+    if threshold <= 0 or api.idle_seconds() < threshold:
+        return False
+    latest_job, = db.execute("SELECT MAX(updated) FROM jobs").fetchone()
+    return latest_job is None or time.time() - latest_job >= threshold
+
 def run():
     # systemd owns the daemon. The lock also rejects accidental manual duplication.
     with (STATE / "worker.lock").open("a") as lock:
@@ -620,7 +628,8 @@ def run():
             thread = Thread(target=api.serve_forever, daemon=True)
             thread.start()
             try:
-                with power_drain.serve(STATE, connect, api.quiescing, engines_idle):
+                with power_drain.serve(STATE, connect, api.quiescing, engines_idle,
+                                       lambda db: automatic_idle(api, db)):
                     process_jobs(db, api.quiescing)
             finally:
                 api.shutdown()

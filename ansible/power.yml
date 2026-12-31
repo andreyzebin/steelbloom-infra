@@ -21,25 +21,8 @@
           Hardware keys are the default. An isolated operator or an explicitly confirmed SSH agent
           can use a dedicated software key with power_allow_software_key=true.
 
-    - name: Create a group reserved for the power account
-      ansible.builtin.group:
-        name: "{{ power_user }}"
-        system: true
-
-    - name: Create the directory for installed system helpers
-      ansible.builtin.file:
-        path: /usr/local/libexec
-        state: directory
-        owner: root
-        group: root
-
-    - name: Install the restricted login shell
-      ansible.builtin.copy:
-        src: ../server/poweroff.py
-        dest: "{{ power_entry }}"
-        owner: root
-        group: root
-        mode: "0755"
+    - name: Install the scheduler power gate
+      ansible.builtin.import_tasks: tasks/power-gate.yml
 
     - name: Create the dedicated account without a password
       ansible.builtin.user:
@@ -71,26 +54,3 @@
         content: |
           from="{{ power_operator_source_ip }}",restrict{{ ',verify-required' if power_operator_public_key.startswith('sk-') else '' }},command="{{ power_entry }}" {{ power_operator_public_key }}
         validate: "/usr/bin/ssh-keygen -l -f %s"
-
-    - name: Allow exactly one power-off command with inhibitors respected
-      ansible.builtin.copy:
-        dest: /etc/sudoers.d/steelbloom-power
-        owner: root
-        group: root
-        mode: "0440"
-        content: |
-          steelbloom-power ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password --check-inhibitors=yes poweroff
-        validate: "/usr/sbin/visudo -cf %s"
-
-    - name: Recreate the private scheduler socket directory on boot
-      ansible.builtin.copy:
-        dest: /etc/tmpfiles.d/steelbloom-power.conf
-        owner: root
-        group: root
-        mode: "0644"
-        content: |
-          d /run/steelbloom-power 2710 {{ ansible_user }} steelbloom-power -
-
-    - name: Prepare the private scheduler socket directory now
-      ansible.builtin.command: /usr/bin/systemd-tmpfiles --create /etc/tmpfiles.d/steelbloom-power.conf
-      changed_when: false

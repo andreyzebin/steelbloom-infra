@@ -87,12 +87,13 @@ class Controller:
             return dict(row) if row else None
 
     def ssh(self, user, identity, *command, timeout):
-        return subprocess.run(
-            ["/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o",
-             "StrictHostKeyChecking=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=3",
-             "-i", str(identity), f"{user}@{self.config.host}", *command],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
-        )
+        argv = ["/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                "-o", "StrictHostKeyChecking=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=3",
+                "-p", str(self.config.ssh_port), "-i", str(identity)]
+        if self.config.host_key_alias:
+            argv += ["-o", f"HostKeyAlias={self.config.host_key_alias}"]
+        return subprocess.run([*argv, f"{user}@{self.config.host}", *command],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
     def observe(self):
         try:
@@ -252,7 +253,13 @@ def main():
         parser.add_argument(f"--{flag}", default=value, type=kind, required=not value)
     parser.add_argument("--observer-key", type=Path, default=Path.home() / ".ssh/id_ed25519")
     parser.add_argument("--operator-public-key", type=Path, default=Path.home() / ".ssh/steelbloom-power.pub")
+    parser.add_argument("--ssh-port", type=int, default=settings.get("STEELBLOOM_POWER_SSH_PORT", "22"))
+    parser.add_argument("--host-key-alias", default=settings.get("STEELBLOOM_POWER_HOST_KEY_ALIAS"))
     config = parser.parse_args()
+    if not 1 <= config.ssh_port <= 65535:
+        parser.error("Expected an SSH port between 1 and 65535")
+    if config.host_key_alias and not re.fullmatch(r"[a-zA-Z0-9._:-]{1,253}", config.host_key_alias):
+        parser.error("Expected a single SSH host key alias")
     if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", config.mac):
         parser.error("Expected a colon-separated MAC address")
     if config.operator_public_key.suffix != ".pub":

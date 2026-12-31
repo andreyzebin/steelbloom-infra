@@ -122,6 +122,8 @@ def exchange(server, conn):
     with closing(server.connect_db()) as db, (server.state / "inference.lock").open("a") as lease:
         if not take_exclusive(lease, 0):
             raise Refusal("busy", "GPU or inference stream active")
+        if operation.startswith("auto-") and not server.auto_idle(db):
+            raise Refusal("not_idle", "Automatic shutdown idle period has not elapsed")
         prepare(db, operation, boot)
         committed = False
         try:
@@ -135,6 +137,8 @@ def exchange(server, conn):
             if message != {"action": "commit", "token": token}:
                 raise Refusal("invalid_request", "Expected commit for this connection")
             check(server, boot)
+            if operation.startswith("auto-") and not server.auto_idle(db):
+                raise Refusal("not_idle", "New work arrived during automatic shutdown admission")
             if time.clock_gettime(time.CLOCK_BOOTTIME) >= expires:
                 raise Refusal("expired", "Permission expired")
             # Persist BEFORE acknowledging. A crash here must never reopen the GPU.
@@ -167,7 +171,8 @@ class Handler(socketserver.BaseRequestHandler):
             return
         except Refusal as exc:
             code, reason = exc.code, str(exc)
-            print(f"Shutdown declined: {code} ({reason})", flush=True)
+            if code != "not_idle":
+                print(f"Shutdown declined: {code} ({reason})", flush=True)
         except Exception as exc:
             code, reason = "unavailable", "Cannot verify shutdown safety"
             print(f"Shutdown admission failed: {type(exc).__name__}", flush=True)
@@ -175,7 +180,7 @@ class Handler(socketserver.BaseRequestHandler):
             send(self.request, ok=False, code=code, reason=reason)
 
 
-def listener(state, connect, quiescing, idle):
+def listener(state, connect, quiescing, idle, auto_idle):
     account = pwd.getpwnam(ACCOUNT)
     directory = SOCKET.parent.lstat()
     if (not stat.S_ISDIR(directory.st_mode) or stat.S_IMODE(directory.st_mode) != 0o2710
@@ -195,6 +200,7 @@ def listener(state, connect, quiescing, idle):
         SOCKET.chmod(0o660)
         server.uid, server.state = account.pw_uid, state
         server.connect_db, server.quiescing, server.idle = connect, quiescing, idle
+        server.auto_idle = auto_idle
         return server
     except Exception:
         server.server_close()
@@ -203,9 +209,9 @@ def listener(state, connect, quiescing, idle):
 
 
 @contextmanager
-def serve(state, connect, quiescing, idle):
+def serve(state, connect, quiescing, idle, auto_idle=lambda db: False):
     try:
-        server = listener(state, connect, quiescing, idle)
+        server = listener(state, connect, quiescing, idle, auto_idle)
     except (KeyError, OSError) as exc:
         # Power management is optional and installed by a separate playbook.
         print(f"Shutdown socket disabled: {type(exc).__name__}", flush=True)
