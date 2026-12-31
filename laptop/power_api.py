@@ -21,6 +21,8 @@ from threading import Thread
 import time
 import uuid
 
+from cudy_discovery import CudyDiscovery
+
 BASE = "/api/v1/power"
 KEY = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 BOOT_ID = re.compile(r"[a-f0-9-]{36}")
@@ -37,6 +39,9 @@ class Controller:
     def __init__(self, config):
         self.config = config
         self.database = config.state / "operations.sqlite3"
+        self.discovery = (CudyDiscovery(config.source, config.discovery_subnet, config.router_mac,
+                                        config.ssh_port, config.host)
+                          if getattr(config, "router_mac", None) else None)
         with closing(self.connect()) as db, db:
             db.execute("""
                 CREATE TABLE IF NOT EXISTS operations (
@@ -87,12 +92,15 @@ class Controller:
             return dict(row) if row else None
 
     def ssh(self, user, identity, *command, timeout):
+        host = self.discovery.resolve() if self.discovery else self.config.host
+        if host is None:
+            raise OSError("Cudy was not found on the configured link")
         argv = ["/usr/bin/ssh", "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", "ControlPath=none", "-o", "ConnectTimeout=3",
                 "-p", str(self.config.ssh_port), "-i", str(identity)]
         if self.config.host_key_alias:
             argv += ["-o", f"HostKeyAlias={self.config.host_key_alias}"]
-        return subprocess.run([*argv, f"{user}@{self.config.host}", *command],
+        return subprocess.run([*argv, f"{user}@{host}", *command],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
 
     def observe(self):
@@ -107,16 +115,25 @@ class Controller:
     def wake(self):
         if self.observe():
             return "succeeded", "already_online"
+        destination = self.discovery.resolve() if self.discovery else self.config.broadcast
+        if destination is None:
+            return "failed", "wake_router_not_found"
         packet = b"\xff" * 6 + bytes.fromhex(self.config.mac.replace(":", "")) * 16
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as network:
             network.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             network.bind((self.config.source, 0))
-            network.sendto(packet, (self.config.broadcast, 9))
-        deadline = time.monotonic() + 75
-        while time.monotonic() < deadline:
-            if self.observe():
-                return "succeeded", "ssh_verified"
-            time.sleep(2)
+            network.sendto(packet, (destination, 9))
+            attempted = {destination}
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                if self.observe():
+                    return "succeeded", "ssh_verified"
+                if self.discovery:
+                    current = self.discovery.resolve()
+                    if current and current not in attempted:
+                        network.sendto(packet, (current, 9))
+                        attempted.add(current)
+                time.sleep(2)
         return "unknown", "wake_sent_ssh_not_verified"
 
     def shutdown_host(self, key):
@@ -199,6 +216,14 @@ def create_server(path, controller):
 
         def route(self):
             if self.command == "GET":
+                if self.path == BASE + "/target":
+                    if controller.discovery is None:
+                        self.emit(200, {"host": None})
+                    elif host := controller.discovery.resolve():
+                        self.emit(200, {"host": host})
+                    else:
+                        raise PowerError(503, "wake_router_not_found", "Cudy was not found on the configured link")
+                    return
                 if self.path == BASE:
                     self.emit(200, {"reachable": controller.observe() is not None,
                                     "operation": controller.operation()})
@@ -255,7 +280,19 @@ def main():
     parser.add_argument("--operator-public-key", type=Path, default=Path.home() / ".ssh/steelbloom-power.pub")
     parser.add_argument("--ssh-port", type=int, default=settings.get("STEELBLOOM_POWER_SSH_PORT", "22"))
     parser.add_argument("--host-key-alias", default=settings.get("STEELBLOOM_POWER_HOST_KEY_ALIAS"))
+    parser.add_argument("--router-mac", default=settings.get("STEELBLOOM_POWER_ROUTER_MAC"))
+    parser.add_argument("--discovery-subnet", type=ipaddress.IPv4Network,
+                        default=settings.get("STEELBLOOM_POWER_DISCOVERY_SUBNET"))
     config = parser.parse_args()
+    if bool(config.router_mac) != bool(config.discovery_subnet):
+        parser.error("Provide both a discovery subnet and a router MAC")
+    if config.router_mac:
+        if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", config.router_mac):
+            parser.error("Expected a colon-separated router MAC")
+        if config.discovery_subnet.prefixlen < 24 or config.source not in config.discovery_subnet:
+            parser.error("Expected a directly connected /24 or smaller containing the source address")
+        if not config.host_key_alias:
+            parser.error("Configure a fixed SSH host key alias for a discoverable router")
     if not 1 <= config.ssh_port <= 65535:
         parser.error("Expected an SSH port between 1 and 65535")
     if config.host_key_alias and not re.fullmatch(r"[a-zA-Z0-9._:-]{1,253}", config.host_key_alias):

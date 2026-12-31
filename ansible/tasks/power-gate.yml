@@ -26,7 +26,7 @@
     group: root
     mode: "0440"
     content: |
-      steelbloom-power ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password --check-inhibitors=yes poweroff
+      steelbloom-power ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password --check-inhibitors=auto poweroff
     validate: "/usr/sbin/visudo -cf %s"
 
 - name: Recreate the private scheduler socket directory on boot

@@ -17,7 +17,14 @@ while ssh -S "$control_socket" -O check "$target" >/dev/null 2>&1; do
     sleep 5
 done
 
+set --
+if [ "${STEELBLOOM_SSH_DISCOVER:-0}" = 1 ]; then
+    discovered=$("$repo/laptop/cudy-host.sh" || true)
+    if [ -n "$discovered" ]; then
+        set -- -o "HostName=$discovered"
+    fi
+fi
 exec ssh -M -S "$control_socket" -NT -o BatchMode=yes -o StrictHostKeyChecking=yes \
     -o ExitOnForwardFailure=yes -o ConnectTimeout=4 -o ServerAliveInterval=10 \
     -o ServerAliveCountMax=2 -o IdentitiesOnly=yes -i "${STEELBLOOM_SSH_KEY:-$HOME/.ssh/id_ed25519}" \
-    -L "127.0.0.1:$local_port:127.0.0.1:18198" "$target"
+    -L "127.0.0.1:$local_port:127.0.0.1:18198" "$@" "$target"

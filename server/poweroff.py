@@ -13,7 +13,7 @@ ENTRY = "/usr/local/libexec/steelbloom-poweroff"
 SOCKET = "/run/steelbloom-power/gpu.sock"
 COMMAND = (
     "/usr/bin/sudo", "-n", "/usr/bin/systemctl", "--no-ask-password",
-    "--check-inhibitors=yes", "poweroff",
+    "--check-inhibitors=auto", "poweroff",
 )
 REQUEST = re.compile(r"shutdown ([a-zA-Z0-9_-]{1,64}) ([a-f0-9-]{36})")
 
@@ -50,7 +50,7 @@ def poweroff(stream, operation_id, boot_id):
         return {"ok": False, "code": "expired"}
     try:
         completed = subprocess.run(COMMAND, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL, timeout=15)
+                                   stderr=subprocess.PIPE, text=True, errors="replace", timeout=15)
     except subprocess.TimeoutExpired:
         return {"ok": False, "code": "outcome_unknown"}
     except OSError:
@@ -60,6 +60,9 @@ def poweroff(stream, operation_id, boot_id):
         return {"ok": False, "code": "outcome_unknown"}
     if completed.returncode:
         exchange(stream, {"action": "rollback"})
+        detail = completed.stderr.strip()[:1600]
+        print(f"Power-off refused (exit {completed.returncode}): {detail or 'no diagnostic'}",
+              file=sys.stderr, flush=True)
         return {"ok": False, "code": "poweroff_refused"}
     exchange(stream, {"action": "accepted"})
     return {"ok": True, "state": "accepted", "operation_id": operation_id}

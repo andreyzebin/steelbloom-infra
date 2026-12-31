@@ -74,6 +74,21 @@ class PowerTest(unittest.TestCase):
                 sender.bind.assert_called_once_with(("192.0.2.1", 0))
                 sender.sendto.assert_called_once_with(b"\xff"*6 + bytes.fromhex("020000000001")*16, ("192.0.2.255", 9))
 
+    def test_wake_and_tunnel_use_discovered_address(self):
+        self.controller.config.mac = "02:00:00:00:00:01"
+        self.controller.config.source = "192.0.2.1"
+        self.controller.config.broadcast = "192.0.2.2"
+        self.controller.discovery = Mock()
+        self.controller.discovery.resolve.return_value = "192.0.2.3"
+        self.assertEqual(self.http("GET", "/target"), (200, {"host": "192.0.2.3"}))
+        with patch.object(self.controller, "observe", side_effect=[None, "new-boot"]):
+            with patch.object(power_api.socket, "socket") as factory:
+                sender = factory.return_value.__enter__.return_value
+                self.assertEqual(self.controller.wake(), ("succeeded", "ssh_verified"))
+                self.assertEqual(sender.sendto.call_args.args[1], ("192.0.2.3", 9))
+        self.controller.discovery.resolve.return_value = None
+        self.assertEqual(self.http("GET", "/target")[1]["code"], "wake_router_not_found")
+
     def test_helper_invokes_fixed_command_only_after_grant(self):
         boot = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         key = "test"
@@ -84,7 +99,7 @@ class PowerTest(unittest.TestCase):
         ]
         stream = Mock()
         with patch.object(poweroff, "exchange", side_effect=phases) as exchange:
-            with patch.object(poweroff.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as run:
+            with patch.object(poweroff.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="test refusal")) as run:
                 result = poweroff.poweroff(stream, key, boot)
                 self.assertEqual(result["code"], "poweroff_refused")
                 run.assert_called_once()
