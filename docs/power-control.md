@@ -70,8 +70,15 @@ Magic Packet не подтверждает запуск и не аутентиф
 
 По умолчанию таймер срабатывает после 30 минут. Порог задаётся `idle_power_minutes`. Чтобы отключить автовыключение, примени playbook с `-e idle_power_enabled=false` или останови системный таймер. Сон требует отдельной проверки Wake-on-LAN и восстановления CUDA на конкретном сервере.
 
-### Wake-on-LAN через маршрутизирующий Wi-Fi мост
+### Wake-on-LAN через OpenWrt в режиме Wi-Fi клиента
 
-Если Ethernet сервера подключён к OpenWrt, а ноутбук находится на общей Wi-Fi сети, пакет отправляется на Wi-Fi адрес OpenWrt. Роутер перенаправляет UDP/9 только с адреса ноутбука на закреплённый LAN-адрес сервера. Для выключенного сервера нужна постоянная запись соседа на LAN, иначе роутер не сможет получить его MAC через ARP. На OpenWrt эту запись можно восстановить на каждом `ifup` интерфейса LAN с помощью `ip-full`: `ip neigh replace <server-ip> lladdr <server-mac> nud permanent dev br-lan`. Конечный номер UDP-порта не участвует в распознавании Magic Packet.
+Ноутбук отправляет Magic Packet на Wi-Fi адрес OpenWrt. Роутер принимает UDP/9 только с адреса ноутбука и пересылает пакет широковещательно в свой проводной LAN. Служба `steelbloom-wol` в procd запускает `socat` в одном направлении:
 
-В локальном `power.env` задай Wi-Fi адрес OpenWrt в `STEELBLOOM_POWER_BROADCAST` и `STEELBLOOM_POWER_HOST`, IP ноутбука в `STEELBLOOM_POWER_SOURCE`, а внешний порт перенаправления SSH в `STEELBLOOM_POWER_SSH_PORT`. Если уже закреплён ключ того же сервера под старым адресом, укажи этот адрес в `STEELBLOOM_POWER_HOST_KEY_ALIAS`. После перезапуска Power API проверь SSH и доставку Magic Packet. Окончательная проверка — штатное выключение при пустой очереди и пробуждение с подтверждением нового boot ID.
+```sh
+socat -u "UDP4-RECV:9,reuseaddr,range=${laptop_ip:?}/32" \
+  "UDP4-DATAGRAM:${lan_broadcast:?}:40009,broadcast,so-bindtodevice=br-lan"
+```
+
+Разреши входящий UDP/9 на самом роутере только из зоны Wi-Fi uplink и с адреса ноутбука. Включи автозапуск службы. Для доступа к SSH сервера сохрани отдельное перенаправление TCP. Удали прежнее перенаправление UDP на адрес сервера и скрипт установки статической ARP-записи, если они были. После перезагрузки OpenWrt ARP-запись выключенного сервера может отсутствовать. Тогда перенаправление UDP на его IP отвечает `Destination Host Unreachable`. Рассылка в проводную сеть работает без адресной записи сервера.
+
+В локальном `power.env` задай Wi-Fi адрес OpenWrt в `STEELBLOOM_POWER_BROADCAST` и `STEELBLOOM_POWER_HOST`, IP ноутбука в `STEELBLOOM_POWER_SOURCE`, внешний порт SSH в `STEELBLOOM_POWER_SSH_PORT` и имя закреплённого ключа в `STEELBLOOM_POWER_HOST_KEY_ALIAS`. После перезапуска Power API проверь SSH и доставку Magic Packet на широковещательный адрес LAN. Окончательная проверка — штатное выключение при пустой очереди и пробуждение с подтверждением нового boot ID.
