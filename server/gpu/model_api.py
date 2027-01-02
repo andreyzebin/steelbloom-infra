@@ -133,13 +133,13 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
                 return waiting, streams, active.allocation() if active is not None else None
             return waiting, streams
 
-    def ninfer_health(model):
+    def native_health(model, engine):
         try:
             with closing(HTTPConnection(CHAT_ADDRESS, timeout=.5)) as upstream:
-                upstream.request("GET", chat_probe_path("ninfer"))
+                upstream.request("GET", chat_probe_path(engine))
                 response = upstream.getresponse()
                 if response.status == 200:
-                    return chat_health(model, "ninfer", json.load(response))
+                    return chat_health(model, engine, json.load(response))
         except (OSError, ValueError, HTTPException):
             pass
         return {"ready": False, "model": model}
@@ -378,7 +378,7 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
             selected, engine = selected_profile(state)
             switching = requested is not None and switch_chat is not None and (
                 requested != selected or
-                (engine == "ninfer" and not ninfer_health(selected)["ready"])
+                (engine in ("ninfer", "basalt") and not native_health(selected, engine)["ready"])
             )
             if switching:
                 fcntl.flock(lease, fcntl.LOCK_UN)
@@ -416,8 +416,8 @@ def create_server(state, connect, port=GATE_PORT, *, switch_chat=None, run_actio
                         return True
                     with admission:
                         trace.serving = time.monotonic()
-            if body is None and engine == "ninfer":
-                health = ninfer_health(selected)
+            if body is None and engine in ("ninfer", "basalt"):
+                health = native_health(selected, engine)
                 jobs_api.respond(self, 200 if health["ready"] else 503, health)
             else:
                 self.proxy(body)

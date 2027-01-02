@@ -43,6 +43,19 @@ case "${STEELBLOOM_ENGINE:-seppia}" in
     fi
     exec "$STEELBLOOM_ENGINE_HOME/ninfer-serve" "$STEELBLOOM_WEIGHTS" "${args[@]}"
     ;;
+  basalt)
+    export LD_LIBRARY_PATH="$STEELBLOOM_BASALT_CUDA_LIB"
+    args=(--max-context "$STEELBLOOM_CHAT_MAX_CONTEXT" --kv "${STEELBLOOM_BASALT_KV:-int8}" --max-running 1 --no-ui)
+    if [[ $STEELBLOOM_MODEL_ID == qwen3.8-flash-next-nvfp4-dq6k-basalt ]] && (( STEELBLOOM_CHAT_MAX_CONTEXT > 262144 )); then
+      # Use the smallest whole YaRN factor that covers the configured window.
+      args+=(--rope-scaling yarn --rope-scale "$(( (STEELBLOOM_CHAT_MAX_CONTEXT + 262143) / 262144 ))")
+    fi
+    if [[ ${STEELBLOOM_BASALT_VISION:-0} == 1 ]]; then
+      args+=(--vision dynamic)
+    fi
+    exec "$STEELBLOOM_ENGINE_HOME/bin/basalt" serve --python "$STEELBLOOM_ENGINE_HOME/.venv/bin/python" \
+      --model "$STEELBLOOM_WEIGHTS" --alias "$STEELBLOOM_MODEL_ID" --host 127.0.0.1 --port 18098 "${args[@]}"
+    ;;
   *)
     printf 'Unknown chat engine: %s\n' "$STEELBLOOM_ENGINE" >&2
     exit 1

@@ -120,6 +120,19 @@ class ChatRuntimeTest(unittest.TestCase):
             self.assertTrue(status["ready"])
             self.assertFalse(status["idle"])
 
+    def test_basalt_probe_distinguishes_loaded_from_idle(self):
+        counts = {"running": 0, "queued": 0, "preempted": 0}
+        payload = {"service": "basalt", "model": "glimmer", "loaded": True, "loading": False,
+                   "asleep": False, "concurrency": counts, "activity": {"in_flight": 0}}
+        self.assertTrue(runtime.chat_health("glimmer", "basalt", payload)["idle"])
+        for field in counts:
+            status = runtime.chat_health("glimmer", "basalt", {**payload, "concurrency": {**counts, field: 1}})
+            self.assertTrue(status["ready"])
+            self.assertFalse(status["idle"])
+        for change in ({"model": "other"}, {"loading": True}, {"asleep": True},
+                       {"concurrency": {"running": 0}}, {"activity": {"in_flight": False}}):
+            self.assertFalse(runtime.chat_health("glimmer", "basalt", {**payload, **change})["ready"])
+
     def test_adapter_profile_requires_file_and_clears_on_switch(self):
         adapter = self.state / "adapter with spaces.gguf"
         self.extra.write_text(json.dumps({

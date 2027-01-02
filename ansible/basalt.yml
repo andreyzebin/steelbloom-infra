@@ -1,0 +1,130 @@
+---
+- name: Provision Basalt Ampere models on Steelbloom
+  hosts: steelbloom
+  gather_facts: true
+  vars_files:
+    - vars/basalt.yml
+  vars:
+    gpu_home: "{{ ansible_facts.user_dir }}"
+    basalt_stage: "{{ gpu_home }}/.cache/steelbloom/basalt-ampere.4"
+    basalt_parent: "{{ gpu_home }}/llm-eval/basalt"
+    basalt_release: basalt-v0.12.0-ampere.4-linux-x64
+    basalt_home: "{{ basalt_parent }}/{{ basalt_release }}"
+    basalt_python: "{{ basalt_home }}/.venv/bin/python"
+    basalt_cuda_lib: "{{ basalt_home }}/.venv/lib/python{{ ansible_facts.python.version.major }}.{{ ansible_facts.python.version.minor }}/site-packages/nvidia/cu13/lib"
+    basalt_cublas_wheel: nvidia_cublas-13.4.3.11-py3-none-manylinux_2_27_x86_64.whl
+    gpu_state: "{{ gpu_home }}/.local/state/steelbloom/gpu"
+    basalt_selected: "{{ basalt_models[basalt_model | default('muse-glimmer-30b-nvfp4-basalt')] }}"
+    basalt_weights: "{{ basalt_stage }}/{{ basalt_selected.file }}"
+  tasks:
+    - name: Hash the staged release and dependencies
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+        checksum_algorithm: sha256
+      loop:
+        - path: "{{ basalt_stage }}/{{ basalt_release }}.tar.gz"
+          sha256: 36a602d1201886ea191a5ebb3ca370b8d704d48eb6bdec9301e5bc5f8105aaee
+        - path: "{{ basalt_stage }}/uv"
+          sha256: 92face6b1f0462ad911857957bd168cd4ae45515e2a2cb3fcc3ecbda3d4d82b1
+        - path: "{{ basalt_stage }}/serve-requirements.txt"
+          sha256: baccf792b5d36207f56b8ac448ae2d5c9f5e34db179bbfd873ec1f7065e669aa
+        - path: "{{ basalt_stage }}/wheels/{{ basalt_cublas_wheel }}"
+          sha256: 56682374ec2a1c386b20308a834ebb346c438db29db143e6e75b70b1b0009eea
+      register: basalt_artifacts
+
+    - name: Require pinned artifacts
+      ansible.builtin.assert:
+        that: item.stat.checksum | default('') == item.item.sha256
+      loop: "{{ basalt_artifacts.results }}"
+      loop_control:
+        label: "{{ item.item.path }}"
+
+    - name: Create engine installation directory
+      ansible.builtin.file:
+        path: "{{ basalt_parent }}"
+        state: directory
+        mode: "0755"
+
+    - name: Unpack verified Basalt release
+      ansible.builtin.unarchive:
+        src: "{{ basalt_stage }}/{{ basalt_release }}.tar.gz"
+        dest: "{{ basalt_parent }}"
+        remote_src: true
+        creates: "{{ basalt_home }}/bin/basalt"
+
+    - name: Create the engine Python environment
+      ansible.builtin.command:
+        argv: ["{{ basalt_stage }}/uv", venv, --offline, --python, "{{ ansible_facts.python.executable }}", "{{ basalt_home }}/.venv"]
+        creates: "{{ basalt_python }}"
+
+    - name: Install locked Basalt Python packages from the offline wheelhouse
+      ansible.builtin.command:
+        argv: ["{{ basalt_stage }}/uv", pip, install, --offline, --no-index, --python, "{{ basalt_python }}",
+               --find-links, "{{ basalt_stage }}/wheels", --require-hashes, -r, "{{ basalt_stage }}/serve-requirements.txt"]
+      register: basalt_python_install
+      changed_when: "'Installed' in basalt_python_install.stderr"
+
+    - name: Install the pinned cuBLAS libraries in the Basalt environment
+      ansible.builtin.command:
+        argv: ["{{ basalt_stage }}/uv", pip, install, --offline, --no-index, --no-deps, --python, "{{ basalt_python }}",
+               "{{ basalt_stage }}/wheels/{{ basalt_cublas_wheel }}"]
+        creates: "{{ basalt_cuda_lib }}/libcublasLt.so.13"
+
+    - name: Run Basalt dependency checks
+      ansible.builtin.command:
+        argv: ["{{ basalt_home }}/bin/basalt", doctor, --python, "{{ basalt_python }}"]
+      environment:
+        LD_LIBRARY_PATH: "{{ basalt_cuda_lib }}"
+      changed_when: false
+
+    - name: Validate the staged model before publishing it
+      when: basalt_register | default(false) | bool
+      block:
+        - name: Hash the model pack
+          ansible.builtin.stat:
+            path: "{{ basalt_weights }}"
+            checksum_algorithm: sha256
+          register: basalt_pack
+
+        - name: Require the pinned model pack
+          ansible.builtin.assert:
+            that:
+              - basalt_pack.stat.checksum | default('') == basalt_selected.sha256
+              - basalt_pack.stat.size == basalt_selected.size
+
+        - name: Install the chat launcher for the extended Flash Next context
+          ansible.builtin.copy:
+            src: ../server/gpu/chat-launch.sh
+            dest: "{{ gpu_home }}/.local/lib/steelbloom/gpu/tools/chat-launch.sh"
+            mode: "0755"
+          when:
+            - basalt_model | default('') == 'qwen3.8-flash-next-nvfp4-dq6k-basalt'
+            - basalt_selected.max_context > 262144
+
+        - name: Check for an existing Basalt profile catalog
+          ansible.builtin.stat:
+            path: "{{ gpu_state }}/basalt-profiles.json"
+          register: basalt_existing_catalog
+
+        - name: Read existing Basalt profiles
+          ansible.builtin.slurp:
+            src: "{{ gpu_state }}/basalt-profiles.json"
+          register: basalt_catalog
+          when: basalt_existing_catalog.stat.exists
+
+        - name: Publish the selected Basalt profile
+          ansible.builtin.copy:
+            dest: "{{ gpu_state }}/basalt-profiles.json"
+            mode: "0600"
+            content: "{{ basalt_previous_profiles | combine({basalt_id: basalt_profile}) | to_nice_json }}\n"
+          vars:
+            basalt_id: "{{ basalt_model | default('muse-glimmer-30b-nvfp4-basalt') }}"
+            basalt_previous_profiles: "{{ basalt_catalog.content | default('e30=') | b64decode | from_json }}"
+            basalt_profile:
+              engine: basalt
+              engine_home: "{{ basalt_home }}"
+              cuda_lib: "{{ basalt_cuda_lib }}"
+              weights: ["{{ basalt_weights }}"]
+              max_context: "{{ basalt_selected.max_context }}"
+              kv: "{{ basalt_selected.kv }}"
+              vision: "{{ basalt_selected.vision }}"

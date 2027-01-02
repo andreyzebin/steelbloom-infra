@@ -37,6 +37,15 @@ def installed(profile, engine):
                 and isinstance(projector, str) and Path(projector).is_file()
                 and isinstance(cuda_lib, str) and (Path(cuda_lib) / "libcudart.so.12").is_file()
                 and type(profile.get("max_context")) is int and profile["max_context"] > 0)
+    if engine == "basalt":
+        home = Path(profile["engine_home"])
+        cuda_lib = profile.get("cuda_lib")
+        return (len(weights) == 1 and os.access(home / "bin/basalt", os.X_OK)
+                and os.access(home / ".venv/bin/python", os.X_OK)
+                and isinstance(cuda_lib, str) and (Path(cuda_lib) / "libcublas.so.13").is_file()
+                and type(profile.get("max_context")) is int and profile["max_context"] > 0
+                and profile.get("kv", "int8") in ("int8", "fp8", "fp16")
+                and isinstance(profile.get("vision", False), bool))
     if "adapter" in profile:
         adapter = profile["adapter"]
         if not isinstance(adapter, str) or not Path(adapter).is_file():
@@ -53,7 +62,7 @@ def chat_profiles(state):
     profiles = {}
     reserved = {CHAT_MODEL}
     for engine, filename in (("seppia", "chat-profiles.json"), ("ninfer", "ninfer-profiles.json"),
-                             ("llamacpp", "llamacpp-profiles.json")):
+                             ("llamacpp", "llamacpp-profiles.json"), ("basalt", "basalt-profiles.json")):
         try:
             manifest = json.loads((state / filename).read_text())
         except FileNotFoundError:
@@ -87,7 +96,7 @@ def selected_profile(state):
     values = dict(line.split("=", 1) for line in settings.splitlines() if "=" in line)
     name = values.get("STEELBLOOM_MODEL_ID")
     engine = values.get("STEELBLOOM_ENGINE", "seppia")
-    if not name or engine not in ("seppia", "ninfer", "llamacpp"):
+    if not name or engine not in ("seppia", "ninfer", "llamacpp", "basalt"):
         raise RuntimeError("Invalid selected chat profile")
     return name, engine
 
@@ -128,6 +137,10 @@ def select_chat(state, name):
     if engine == "llamacpp":
         values.update(STEELBLOOM_ENGINE=engine, STEELBLOOM_CHAT_MAX_CONTEXT=profile["max_context"],
                       STEELBLOOM_LLAMA_PROJECTOR=profile["projector"], STEELBLOOM_LLAMA_CUDA_LIB=profile["cuda_lib"])
+    elif engine == "basalt":
+        values.update(STEELBLOOM_ENGINE=engine, STEELBLOOM_CHAT_MAX_CONTEXT=profile["max_context"],
+                      STEELBLOOM_BASALT_CUDA_LIB=profile["cuda_lib"], STEELBLOOM_BASALT_KV=profile.get("kv", "int8"),
+                      STEELBLOOM_BASALT_VISION=int(profile.get("vision", False)))
     elif engine == "ninfer":
         values["STEELBLOOM_ENGINE"] = "ninfer"
         values["STEELBLOOM_NINFER_MAX_CONTEXT"] = profile["max_context"]
@@ -152,25 +165,35 @@ def select_chat(state, name):
             raise RuntimeError(f"Invalid value in chat profile for {key}")
         if key in ("STEELBLOOM_WEIGHTS", "STEELBLOOM_ENGINE_HOME", "STEELBLOOM_KV_DISK",
                    "STEELBLOOM_NINFER_ENGRAM", "STEELBLOOM_NINFER_ADAPTER", "STEELBLOOM_VRAM_BUDGET",
-                   "STEELBLOOM_LLAMA_PROJECTOR", "STEELBLOOM_LLAMA_CUDA_LIB"):
+                   "STEELBLOOM_LLAMA_PROJECTOR", "STEELBLOOM_LLAMA_CUDA_LIB", "STEELBLOOM_BASALT_CUDA_LIB"):
             value = json.dumps(value, ensure_ascii=False)
         lines.append(f"{key}={value}\n")
     write_chat_settings(state, "".join(lines))
 
 
 def chat_probe_path(engine):
-    return "/v1/load" if engine == "ninfer" else "/health"
+    return {"ninfer": "/v1/load", "basalt": "/v1/status"}.get(engine, "/health")
 
 
 def chat_health(model, engine, payload):
     """Normalize native probes and require a matching identity before granting the GPU."""
     info = payload if isinstance(payload, dict) else {}
     counts = info.get("requests") if engine == "ninfer" else info
+    if engine == "basalt":
+        counts = info.get("concurrency")
     counts = counts if isinstance(counts, dict) else {}
     running, waiting = counts.get("running"), counts.get("waiting")
     if engine == "ninfer":
         required = (running, waiting, counts.get("admitted"))
         ready = all(type(value) is int and value >= 0 for value in required)
+    elif engine == "basalt":
+        activity = info.get("activity")
+        waiting = counts.get("queued")
+        in_flight = activity.get("in_flight") if isinstance(activity, dict) else None
+        required = (running, waiting, counts.get("preempted"), in_flight)
+        ready = (info.get("service") == "basalt" and info.get("loaded") is True
+                 and info.get("loading") is False and info.get("asleep") is False
+                 and all(type(value) is int and value >= 0 for value in required))
     else:
         required = (running, waiting)
         ready = engine == "seppia" and info.get("ready") is True
